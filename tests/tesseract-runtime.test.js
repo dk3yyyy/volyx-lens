@@ -43,7 +43,7 @@ function elfBuffer(machine = 62) {
   return buffer;
 }
 
-function fakeSystem({ machine = 62, missingLicense = null, emptyLicense = null, missingCommonLicense = null, symlinkSources = false } = {}) {
+function fakeSystem({ machine = 62, missingLicense = null, emptyLicense = null, missingCommonLicense = null, symlinkSources = false, leptonicaSoname = 'liblept.so.5' } = {}) {
   const dir = temporaryDir('volyx-tesseract-fake-');
   const sources = path.join(dir, 'sources');
   const lib = path.join(sources, 'lib');
@@ -59,7 +59,8 @@ function fakeSystem({ machine = 62, missingLicense = null, emptyLicense = null, 
   else fs.copyFileSync(binaryReal, binary);
   fs.writeFileSync(path.join(tessdata, 'eng.traineddata'), 'fake English data');
 
-  const sonames = ['libtesseract.so.5', 'liblept.so.5', 'libstdc++.so.6', 'libgcc_s.so.1', 'libpng16.so.16', 'libwebp.so.7', 'libz.so.1'];
+  const leptonicaPackage = leptonicaSoname === 'libleptonica.so.6' ? 'libleptonica6' : 'liblept5';
+  const sonames = ['libtesseract.so.5', leptonicaSoname, 'libstdc++.so.6', 'libgcc_s.so.1', 'libpng16.so.16', 'libwebp.so.7', 'libz.so.1'];
   const libraryPaths = new Map();
   for (const soname of sonames) {
     const link = path.join(lib, soname);
@@ -71,7 +72,7 @@ function fakeSystem({ machine = 62, missingLicense = null, emptyLicense = null, 
   }
   const notices = [
     ['tesseract-ocr', 'Tesseract Apache-2.0 notice\n'],
-    ['liblept5', 'Leptonica BSD notice\n'],
+    [leptonicaPackage, 'Leptonica BSD notice\n'],
     ['libtesseract5', 'Tesseract library notice\n'],
     ['libstdc++6', 'GCC runtime notice\nSee /usr/share/common-licenses/GPL-3.\n'],
     ['libgcc-s1', 'GCC exception notice\n'],
@@ -96,7 +97,7 @@ function fakeSystem({ machine = 62, missingLicense = null, emptyLicense = null, 
     [binaryReal, 'tesseract-ocr:amd64'],
     [path.join(tessdata, 'eng.traineddata'), 'tesseract-ocr:amd64'],
     [libraryPaths.get('libtesseract.so.5'), 'libtesseract5:amd64'],
-    [libraryPaths.get('liblept.so.5'), 'liblept5:amd64'],
+    [libraryPaths.get(leptonicaSoname), `${leptonicaPackage}:amd64`],
     [libraryPaths.get('libstdc++.so.6'), 'libstdc++6:amd64'],
     [libraryPaths.get('libgcc_s.so.1'), 'libgcc-s1:amd64'],
     [libraryPaths.get('libpng16.so.16'), 'libpng16-16:amd64'],
@@ -113,15 +114,15 @@ function fakeSystem({ machine = 62, missingLicense = null, emptyLicense = null, 
   outputs.set(binary, [
     'linux-vdso.so.1 (0x1)',
     line('libtesseract.so.5', 2),
-    line('liblept.so.5', 3),
+    line(leptonicaSoname, 3),
     line('libstdc++.so.6', 4),
     line('libgcc_s.so.1', 5),
     line('libwebp.so.7', 6),
     'libc.so.6 => /lib/libc.so.6 (0x6)',
     '/lib64/ld-linux-x86-64.so.2 (0x7)',
   ].join('\n'));
-  outputs.set(libraryPaths.get('libtesseract.so.5'), [line('liblept.so.5', 3), line('libpng16.so.16', 8), line('libstdc++.so.6', 4)].join('\n'));
-  outputs.set(libraryPaths.get('liblept.so.5'), [line('libpng16.so.16', 8), line('libwebp.so.7', 6), line('libz.so.1', 9)].join('\n'));
+  outputs.set(libraryPaths.get('libtesseract.so.5'), [line(leptonicaSoname, 3), line('libpng16.so.16', 8), line('libstdc++.so.6', 4)].join('\n'));
+  outputs.set(libraryPaths.get(leptonicaSoname), [line('libpng16.so.16', 8), line('libwebp.so.7', 6), line('libz.so.1', 9)].join('\n'));
   outputs.set(libraryPaths.get('libstdc++.so.6'), [line('libgcc_s.so.1', 5), 'libm.so.6 => /lib/libm.so.6 (0xa)'].join('\n'));
   outputs.set(libraryPaths.get('libgcc_s.so.1'), 'libc.so.6 => /lib/libc.so.6 (0x6)');
   outputs.set(libraryPaths.get('libpng16.so.16'), line('libz.so.1', 9));
@@ -274,6 +275,23 @@ test('provisioning bundles the full non-base closure, notices and regular files'
   assert.equal(fs.readdirSync(path.join(projectDir, 'native-bin')).some((name) => name.startsWith('.tesseract-')), false);
 });
 
+test('provisioning supports Ubuntu 26.04 Leptonica 6 ownership and license notices', async (t) => {
+  const system = fakeSystem({ leptonicaSoname: 'libleptonica.so.6' });
+  t.after(() => fs.rmSync(system.dir, { recursive: true, force: true }));
+  const projectDir = path.join(system.dir, 'project');
+  const result = await prepareTesseractRuntime({
+    platform: 'linux', arch: 'x64', projectDir, env: {}, log: () => {},
+    binaryPath: system.binary, docRoot: system.docs, runCommand: system.runCommand,
+    dpkgQuery: system.runCommand, verifyImpl: system.verifyImpl,
+  });
+  assert.equal(result.status, 'installed');
+  const manifest = JSON.parse(fs.readFileSync(path.join(result.bundle, 'MANIFEST.json'), 'utf8'));
+  const leptonica = manifest.files.find((file) => file.soname === 'libleptonica.so.6');
+  assert.deepEqual(leptonica.packages, ['libleptonica6']);
+  assert.ok(manifest.files.some((file) => file.path === 'licenses/libleptonica6.txt' && file.packages.includes('libleptonica6')));
+  assert.ok(!manifest.files.some((file) => file.path === 'lib/liblept.so.5' || file.path === 'licenses/liblept5.txt'));
+});
+
 test('provisioning dereferences POSIX source symlinks into regular bundle files', { skip: process.platform === 'win32' }, async (t) => {
   const system = fakeSystem({ symlinkSources: true });
   t.after(() => fs.rmSync(system.dir, { recursive: true, force: true }));
@@ -400,7 +418,12 @@ test('real Linux provisioning and packaged OCR verification use actual Debian ow
   assert.ok(manifest.files.some((file) => file.soname === 'libstdc++.so.6'));
   assert.ok(manifest.files.some((file) => file.soname === 'libgcc_s.so.1'));
   assert.ok(manifest.files.some((file) => file.path === 'licenses/tesseract-ocr.txt'));
-  assert.ok(manifest.files.some((file) => file.path === 'licenses/liblept5.txt'));
+  const leptonica = manifest.files.find((file) => file.role === 'library' && ['liblept.so.5', 'libleptonica.so.6'].includes(file.soname));
+  assert.ok(leptonica, 'real systems must bundle a supported Leptonica SONAME');
+  assert.ok(leptonica.packages.length > 0, 'Leptonica records its Debian owner');
+  for (const packageName of leptonica.packages) {
+    assert.ok(manifest.files.some((file) => file.role === 'license' && file.path === `licenses/${packageName}.txt` && file.packages.includes(packageName)), `Leptonica owner ${packageName} has its generated license notice`);
+  }
   assert.ok(!manifest.files.some((file) => file.soname && file.soname.startsWith('ld-linux')));
   assert.deepEqual(manifest.files.find((file) => file.path === 'tesseract').packages, expectedBinaryPackages);
   for (const file of manifest.files.filter((entry) => ['binary', 'library', 'tessdata'].includes(entry.role))) {
@@ -422,7 +445,7 @@ test('Linux packaging installs Tesseract notices and verifies the architecture-s
   const ci = yaml.load(fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8'));
   const verifySteps = ci.jobs.verify.steps;
   const packageIndex = verifySteps.findIndex((step) => step.name === 'Package the application');
-  const installIndex = verifySteps.findIndex((step) => typeof step.run === 'string' && step.run.includes('apt-get install -y tesseract-ocr liblept5'));
+  const installIndex = verifySteps.findIndex((step) => typeof step.run === 'string' && step.run.includes('apt-get install -y tesseract-ocr'));
   const verifyIndex = verifySteps.findIndex((step) => typeof step.run === 'string' && step.run.includes('npm run verify:tesseract-package'));
   assert.ok(packageIndex >= 0, 'CI must package the application');
   assert.ok(installIndex >= 0 && installIndex < packageIndex, 'CI must install Tesseract before beforePack runs');
@@ -432,7 +455,7 @@ test('Linux packaging installs Tesseract notices and verifies the architecture-s
 
   for (const workflow of ['.github/workflows/build-linux-unsigned.yml', '.github/workflows/release-linux.yml']) {
     const source = fs.readFileSync(path.join(root, workflow), 'utf8');
-    assert.match(source, /apt-get install[^\n]*tesseract-ocr[^\n]*liblept5/);
+    assert.match(source, /apt-get install[^\n]*tesseract-ocr/);
     assert.match(source, /verify:tesseract-package[^\n]*--arch=\$\{\{ matrix\.arch \}\}/);
   }
   const packageJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -445,7 +468,7 @@ test('Linux packaging installs Tesseract notices and verifies the architecture-s
   assert.match(localOcr, /TESSDATA_PREFIX/);
   assert.match(localOcr, /LD_LIBRARY_PATH/);
   const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
-  assert.match(readme, /tesseract-ocr[^\n]*liblept5/);
+  assert.match(readme, /tesseract-ocr[^\n]*package metadata/);
   assert.match(readme, /dpkg-query -S/);
   assert.match(readme, /common-licenses/);
   const architecture = fs.readFileSync(path.join(root, 'docs', 'architecture.md'), 'utf8');

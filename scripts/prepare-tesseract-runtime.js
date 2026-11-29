@@ -12,7 +12,7 @@
 // is verified there before replacing native-bin/tesseract, so a failed build
 // cannot leave a partially copied or stale-merged bundle behind.
 //
-// The build machine must have tesseract-ocr and liblept5 installed; CI installs
+// The build machine must have tesseract-ocr installed; CI installs
 // them before pack. Set VOLYX_LENS_SKIP_TESSERACT_RUNTIME=1 to ship without a
 // bundle, in which case the app falls back to a system Tesseract if present.
 // On non-Linux platforms the bundle is removed so a Linux binary cannot ship

@@ -93,7 +93,7 @@ jobs:
         if: matrix.node == 22
         run: |
           sudo apt-get update
-          sudo apt-get install -y tesseract-ocr liblept5
+          sudo apt-get install -y tesseract-ocr
       - name: Package the application
         if: matrix.node == 22
         run: npm run pack

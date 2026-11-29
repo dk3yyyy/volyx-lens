@@ -11,6 +11,9 @@ const path = require('node:path');
 
 const ELF_HEADER_BYTES = 64;
 const ELF_MACHINES = Object.freeze({ 62: 'x64', 183: 'arm64' });
+const TESSERACT_SONAME = 'libtesseract.so.5';
+// Older Ubuntu releases use Leptonica 5; Ubuntu 26.04 uses Leptonica 6.
+const LEPTONICA_SONAMES = Object.freeze(['liblept.so.5', 'libleptonica.so.6']);
 const BASE_LIBRARIES = new Set([
   'libc.so.6',
   'libm.so.6',
@@ -93,7 +96,7 @@ function parseLddOutput(output) {
   return dependencies;
 }
 
-function resolveLibraryClosure(binaryPath, { lddRunner, requiredLibraries = ['libtesseract.so.5', 'liblept.so.5'] } = {}) {
+function resolveLibraryClosure(binaryPath, { lddRunner, requiredLibraries = [TESSERACT_SONAME] } = {}) {
   if (typeof lddRunner !== 'function') throw new Error('An ldd runner is required to resolve the Tesseract dependency closure.');
   const libraries = new Map();
   const visited = new Set();
@@ -121,6 +124,9 @@ function resolveLibraryClosure(binaryPath, { lddRunner, requiredLibraries = ['li
   }
   for (const required of requiredLibraries) {
     if (!libraries.has(required)) throw new Error(`ldd did not report required library ${required} for ${binaryPath}.`);
+  }
+  if (!LEPTONICA_SONAMES.some((soname) => libraries.has(soname))) {
+    throw new Error(`ldd did not report required Leptonica library (${LEPTONICA_SONAMES.join(' or ')}) for ${binaryPath}.`);
   }
   return [...libraries.values()].sort((left, right) => left.soname < right.soname ? -1 : left.soname > right.soname ? 1 : 0);
 }
@@ -254,8 +260,11 @@ function validateManifest(manifest, { arch } = {}) {
     }
     roles.set(file.role, (roles.get(file.role) || 0) + 1);
   }
-  for (const required of ['tesseract', 'lib/libtesseract.so.5', 'lib/liblept.so.5', 'tessdata/eng.traineddata']) {
+  for (const required of ['tesseract', `lib/${TESSERACT_SONAME}`, 'tessdata/eng.traineddata']) {
     if (!paths.has(required)) throw new Error(`Bundled Tesseract manifest is missing required file ${required}.`);
+  }
+  if (!LEPTONICA_SONAMES.some((soname) => paths.has(`lib/${soname}`))) {
+    throw new Error(`Bundled Tesseract manifest is missing required Leptonica library (${LEPTONICA_SONAMES.join(' or ')}).`);
   }
   if (roles.get('binary') !== 1) throw new Error('Bundled Tesseract manifest must contain exactly one binary.');
   for (const packageName of [...referencedPackages].sort()) {

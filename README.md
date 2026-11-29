@@ -472,7 +472,7 @@ Requirements:
 - A C++ toolchain: Xcode Command Line Tools on macOS, Visual Studio C++ build tools on Windows, or `build-essential` on Linux
 - Linux only (for the Them channel at runtime): `pactl` and `parec` from `pulseaudio-utils` (or PipeWire's PulseAudio compatibility) and an active default audio sink
 - Linux only (for local OCR at runtime): no install needed — the AppImage bundles Tesseract (English); a system `tesseract` is used only as a fallback, or set `VOLYX_LENS_TESSERACT_BIN` to point at one
-- Debian/Ubuntu package builds: install `tesseract-ocr` and `liblept5` with their package metadata. Provisioning resolves every copied binary, library, and tessdata source with `dpkg-query -S`, copies each owning package's `/usr/share/doc/<package>/copyright` plus referenced `/usr/share/common-licenses` texts, and fails if any notice is missing
+- Debian/Ubuntu package builds: install `tesseract-ocr` with its package metadata and dependencies. Provisioning resolves every copied binary, library, and tessdata source with `dpkg-query -S`, copies each owning package's `/usr/share/doc/<package>/copyright` plus referenced `/usr/share/common-licenses` texts, and fails if any notice is missing
 
 ```bash
 git clone https://github.com/dk3yyyy/volyx-lens.git

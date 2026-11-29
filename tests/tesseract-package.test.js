@@ -134,6 +134,33 @@ test('dependency closure recursively bundles non-base SONAMEs and never the load
   assert.ok(!visited.includes('/lib64/ld-linux-x86-64.so.2'));
 });
 
+test('dependency closure accepts Ubuntu 26.04 Leptonica 6 and rejects a missing Leptonica library', () => {
+  const outputs = new Map([
+    ['/bin/tesseract', [
+      'libtesseract.so.5 => /lib/libtesseract.so.5 (0x2)',
+      'libleptonica.so.6 => /lib/libleptonica.so.6 (0x3)',
+    ].join('\n')],
+    ['/lib/libtesseract.so.5', 'libleptonica.so.6 => /lib/libleptonica.so.6 (0x3)'],
+    ['/lib/libleptonica.so.6', 'libpng16.so.16 => /lib/libpng16.so.16 (0x4)'],
+    ['/lib/libpng16.so.16', 'libc.so.6 => /lib/libc.so.6 (0x5)'],
+  ]);
+  const closure = resolveLibraryClosure('/bin/tesseract', {
+    lddRunner: (file) => ({ status: 0, stdout: outputs.get(file), stderr: '' }),
+  });
+  assert.deepEqual(closure, [
+    { soname: 'libleptonica.so.6', path: '/lib/libleptonica.so.6' },
+    { soname: 'libpng16.so.16', path: '/lib/libpng16.so.16' },
+    { soname: 'libtesseract.so.5', path: '/lib/libtesseract.so.5' },
+  ]);
+
+  const missingBoth = new Map(outputs);
+  missingBoth.set('/bin/tesseract', 'libtesseract.so.5 => /lib/libtesseract.so.5 (0x2)');
+  missingBoth.set('/lib/libtesseract.so.5', 'libc.so.6 => /lib/libc.so.6 (0x5)');
+  assert.throws(() => resolveLibraryClosure('/bin/tesseract', {
+    lddRunner: (file) => ({ status: 0, stdout: missingBoth.get(file), stderr: '' }),
+  }), /Leptonica.*liblept\.so\.5.*libleptonica\.so\.6/);
+});
+
 test('dependency closure accepts drive-qualified paths and rejects relative paths on Windows', { skip: process.platform !== 'win32' }, () => {
   const binary = String.raw`C:\mock\tesseract`;
   const tesseract = String.raw`C:\mock\lib\libtesseract.so.5`;
@@ -182,9 +209,10 @@ test('dependency closure fails clearly on unresolved or failed ldd output', () =
   }), /Could not list libraries/);
 });
 
-function validManifest() {
+function validManifest({ leptonicaSoname = 'liblept.so.5' } = {}) {
   const file = (relative, role, extra = {}) => ({ path: relative, sha256: 'a'.repeat(64), role, ...extra });
   const packageLicense = (packageName, commonLicenses = []) => file(`licenses/${packageName}.txt`, 'license', { packages: [packageName], commonLicenses });
+  const leptonicaPackage = leptonicaSoname === 'libleptonica.so.6' ? 'libleptonica6' : 'liblept5';
   return {
     schemaVersion: 1,
     engine: 'tesseract',
@@ -194,17 +222,30 @@ function validManifest() {
     files: [
       file('tesseract', 'binary', { packages: ['tesseract-ocr'] }),
       file('lib/libtesseract.so.5', 'library', { soname: 'libtesseract.so.5', packages: ['libtesseract5'] }),
-      file('lib/liblept.so.5', 'library', { soname: 'liblept.so.5', packages: ['liblept5'] }),
+      file(`lib/${leptonicaSoname}`, 'library', { soname: leptonicaSoname, packages: [leptonicaPackage] }),
       file('lib/libstdc++.so.6', 'library', { soname: 'libstdc++.so.6', packages: ['libstdc++6'] }),
       file('tessdata/eng.traineddata', 'tessdata', { packages: ['tesseract-ocr'] }),
       packageLicense('tesseract-ocr', ['Apache-2.0']),
-      packageLicense('liblept5'),
+      packageLicense(leptonicaPackage),
       packageLicense('libtesseract5'),
       packageLicense('libstdc++6'),
       file('licenses/common-licenses/Apache-2.0.txt', 'license', { commonLicense: 'Apache-2.0', commonLicenses: [] }),
     ],
   };
 }
+
+test('manifest validation accepts legacy Leptonica 5 or Ubuntu 26.04 Leptonica 6', () => {
+  for (const [soname, packageName] of [['liblept.so.5', 'liblept5'], ['libleptonica.so.6', 'libleptonica6']]) {
+    const manifest = validManifest({ leptonicaSoname: soname });
+    assert.deepEqual(manifest.files.find((file) => file.path === `lib/${soname}`).packages, [packageName]);
+    assert.ok(manifest.files.some((file) => file.path === `licenses/${packageName}.txt`));
+    assert.equal(validateManifest(manifest, { arch: 'x64' }), undefined);
+  }
+
+  const missingBoth = validManifest();
+  missingBoth.files = missingBoth.files.filter((file) => file.path !== 'lib/liblept.so.5' && file.path !== 'licenses/liblept5.txt');
+  assert.throws(() => validateManifest(missingBoth, { arch: 'x64' }), /Leptonica.*liblept\.so\.5.*libleptonica\.so\.6/);
+});
 
 test('manifest validation requires the exact schema, target, roles and safe file paths', () => {
   assert.equal(validateManifest(validManifest(), { arch: 'x64' }), undefined);
