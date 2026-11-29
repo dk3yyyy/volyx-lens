@@ -13,6 +13,7 @@ const DEFAULT_TIMEOUT_MS = 15000;
 const OCR_REASON_LABELS = Object.freeze(Object.assign(Object.create(null), {
   unsupported_platform: 'not available on this platform',
   helper_missing: 'helper not installed in this build',
+  tesseract_missing: 'Tesseract is not installed',
   unsafe_helper: 'helper failed its safety check',
   spawn_failed: 'helper could not start',
   timeout: 'helper timed out',
@@ -80,6 +81,89 @@ function validateVisionHelper(helperPath, platform = process.platform) {
   }
 }
 
+// Linux local OCR prefers the bundled Tesseract, then falls back to a system
+// binary. An explicit override wins ahead of both. System candidates are found
+// through VOLYX_LENS_TESSERACT_BIN, PATH, then the usual install locations. No
+// shell is involved.
+const TESSERACT_CANDIDATE_PATHS = Object.freeze([
+  '/usr/bin/tesseract',
+  '/usr/local/bin/tesseract',
+  '/bin/tesseract',
+]);
+
+function isExecutableFile(filePath) {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return false;
+    fs.accessSync(filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveTesseractHelper({ tesseractPath, env = process.env, candidatePaths = TESSERACT_CANDIDATE_PATHS } = {}) {
+  if (typeof tesseractPath === 'string' && tesseractPath) return tesseractPath;
+  const override = env && typeof env.VOLYX_LENS_TESSERACT_BIN === 'string' ? env.VOLYX_LENS_TESSERACT_BIN : '';
+  if (override) return override;
+  const pathEnv = env && typeof env.PATH === 'string' ? env.PATH : '';
+  for (const dir of pathEnv.split(':')) {
+    if (!dir) continue;
+    const candidate = path.join(dir, 'tesseract');
+    if (isExecutableFile(candidate)) return candidate;
+  }
+  for (const candidate of candidatePaths) {
+    if (isExecutableFile(candidate)) return candidate;
+  }
+  return null;
+}
+
+function validateTesseractHelper(tesseractPath, platform = process.platform) {
+  if (platform !== 'linux') return { ready: false, reason: 'unsupported_platform' };
+  if (!tesseractPath) return { ready: false, reason: 'tesseract_missing' };
+  try {
+    if (!isExecutableFile(tesseractPath)) return { ready: false, reason: 'tesseract_missing' };
+    return { ready: true, helper: fs.realpathSync(tesseractPath), engine: 'tesseract' };
+  } catch {
+    return { ready: false, reason: 'tesseract_missing' };
+  }
+}
+
+// The bundled Tesseract shipped inside the Linux AppImage: native/tesseract/
+// under Resources when packaged, native-bin/tesseract/ in a dev checkout.
+// It needs its own libraries and tessdata, so the spawn environment carries
+// LD_LIBRARY_PATH and TESSDATA_PREFIX pointing at the bundle.
+function resolveBundledTesseractHelper({ app = null, resourcesPath = process.resourcesPath, projectDir = path.resolve(__dirname, '..') } = {}) {
+  const bundle = app && app.isPackaged
+    ? path.join(resourcesPath, 'native', 'tesseract')
+    : path.join(projectDir, 'native-bin', 'tesseract');
+  return {
+    bundle,
+    helper: path.join(bundle, 'tesseract'),
+    lib: path.join(bundle, 'lib'),
+    tessdata: path.join(bundle, 'tessdata'),
+  };
+}
+
+function validateBundledTesseractHelper(bundle, platform = process.platform) {
+  if (platform !== 'linux') return { ready: false, reason: 'unsupported_platform' };
+  try {
+    if (!isExecutableFile(bundle.helper)) return { ready: false, reason: 'tesseract_missing' };
+    if (!fs.existsSync(path.join(bundle.tessdata, 'eng.traineddata'))) return { ready: false, reason: 'tesseract_missing' };
+    return {
+      ready: true,
+      helper: fs.realpathSync(bundle.helper),
+      engine: 'tesseract',
+      extraEnv: {
+        LD_LIBRARY_PATH: bundle.lib,
+        TESSDATA_PREFIX: bundle.tessdata,
+      },
+    };
+  } catch {
+    return { ready: false, reason: 'tesseract_missing' };
+  }
+}
+
 function cleanText(value) {
   return String(value || '')
     .replace(/\0/g, '')
@@ -88,11 +172,11 @@ function cleanText(value) {
     .slice(0, MAX_TEXT_CHARACTERS);
 }
 
-function runVisionHelper({ helper, image, spawnImpl = spawn, timeoutMs = DEFAULT_TIMEOUT_MS, activeChildren = new Map(), jobState = { cancelled: false } }) {
+function runOcrHelper({ helper, args = [], image, spawnImpl = spawn, timeoutMs = DEFAULT_TIMEOUT_MS, activeChildren = new Map(), jobState = { cancelled: false }, parseStdout, extraEnv = {} }) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawnImpl(helper, [], {
+      child = spawnImpl(helper, args, {
         shell: false,
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -100,6 +184,12 @@ function runVisionHelper({ helper, image, spawnImpl = spawn, timeoutMs = DEFAULT
           PATH: process.env.PATH || '/usr/bin:/bin',
           HOME: process.env.HOME || '',
           LANG: process.env.LANG || 'en_US.UTF-8',
+          ...extraEnv,
+          // A bundled helper's libraries must win over any system copy of the
+          // same name, so its lib directory goes first, not last.
+          ...(extraEnv.LD_LIBRARY_PATH
+            ? { LD_LIBRARY_PATH: [extraEnv.LD_LIBRARY_PATH, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':') }
+            : {}),
         },
       });
     } catch {
@@ -137,9 +227,7 @@ function runVisionHelper({ helper, image, spawnImpl = spawn, timeoutMs = DEFAULT
       if (stdoutOversized) return finish({ status: 'failed', reason: 'output_oversized' });
       if (code !== 0) return finish({ status: 'failed', reason: stderrBytes ? 'helper_reported_error' : 'helper_exit' });
       try {
-        const payload = JSON.parse(stdout.toString('utf8'));
-        if (!payload || payload.ok !== true || typeof payload.text !== 'string') return finish({ status: 'failed', reason: 'invalid_output' });
-        return finish({ status: 'ready', text: cleanText(payload.text), truncated: payload.truncated === true || payload.text.length > MAX_TEXT_CHARACTERS });
+        return finish(parseStdout(stdout));
       } catch {
         return finish({ status: 'failed', reason: 'invalid_output' });
       }
@@ -154,9 +242,39 @@ function runVisionHelper({ helper, image, spawnImpl = spawn, timeoutMs = DEFAULT
   });
 }
 
+function runVisionHelper(options) {
+  return runOcrHelper({
+    ...options,
+    args: [],
+    parseStdout: (stdout) => {
+      const payload = JSON.parse(stdout.toString('utf8'));
+      if (!payload || payload.ok !== true || typeof payload.text !== 'string') throw new Error('invalid_output');
+      return { status: 'ready', text: cleanText(payload.text), truncated: payload.truncated === true || payload.text.length > MAX_TEXT_CHARACTERS };
+    },
+  });
+}
+
+// Tesseract reads the image from stdin and writes plain recognised text to
+// stdout: `tesseract stdin stdout --psm 6`. --psm 6 assumes a uniform block
+// of text, which is what a screen capture usually is. Anything on stderr is
+// counted but never returned, exactly like the Vision helper.
+function runTesseractHelper(options) {
+  return runOcrHelper({
+    ...options,
+    args: ['stdin', 'stdout', '--psm', '6'],
+    parseStdout: (stdout) => {
+      const text = stdout.toString('utf8');
+      return { status: 'ready', text: cleanText(text), truncated: text.length > MAX_TEXT_CHARACTERS };
+    },
+  });
+}
+
 function createLocalOcr({
   platform = process.platform,
   helperPath,
+  tesseractPath,
+  bundledTesseract,
+  env = process.env,
   app = null,
   resourcesPath = process.resourcesPath,
   projectDir = path.resolve(__dirname, '..'),
@@ -164,15 +282,73 @@ function createLocalOcr({
   timeoutMs = DEFAULT_TIMEOUT_MS,
 } = {}) {
   const resolvedPath = helperPath || resolveVisionHelper({ app, resourcesPath, projectDir });
+  const resolvedTesseract = resolveTesseractHelper({ tesseractPath, env });
   const activeChildren = new Map();
   const pendingJobs = new Set();
   const queuedJobs = [];
   let generation = 0;
   let running = false;
 
+  function validateOcrHelper() {
+    if (platform === 'darwin') {
+      const config = validateVisionHelper(resolvedPath, platform);
+      return [{ ready: config.ready, engine: config.ready ? 'macos-vision' : null, reason: config.ready ? null : config.reason, helper: config.helper || null, extraEnv: {} }];
+    }
+    if (platform === 'linux') {
+      const candidates = [];
+      const helperIndexes = new Map();
+      const addCandidate = (config) => {
+        if (!config.helper) {
+          candidates.push(config);
+          return;
+        }
+        const existingIndex = helperIndexes.get(config.helper);
+        if (existingIndex === undefined) {
+          helperIndexes.set(config.helper, candidates.length);
+          candidates.push(config);
+          return;
+        }
+        // The same realpath can be reached through an explicit override and the
+        // bundled candidate. Keep the first candidate's priority, but retain any
+        // bundle-specific environment instead of silently dropping it.
+        const existing = candidates[existingIndex];
+        const ready = existing.ready || config.ready;
+        candidates[existingIndex] = {
+          ...existing,
+          ready,
+          engine: ready ? existing.engine || config.engine : null,
+          reason: ready ? null : existing.reason || config.reason,
+          extraEnv: { ...existing.extraEnv, ...config.extraEnv },
+        };
+      };
+      // An explicit override wins, then the bundled engine, then the system
+      // one. Each distinct candidate is tried in order when recognising, so a
+      // bundled binary that cannot start on a given machine falls through to a
+      // system Tesseract instead of failing the capture outright.
+      if (tesseractPath) {
+        const config = validateTesseractHelper(tesseractPath, platform);
+        addCandidate({ ready: config.ready, engine: config.ready ? 'tesseract' : null, reason: config.ready ? null : config.reason, helper: config.helper || null, extraEnv: {} });
+      }
+      const bundled = bundledTesseract === null
+        ? { ready: false, reason: 'tesseract_missing' }
+        : validateBundledTesseractHelper(
+          typeof bundledTesseract === 'string'
+            ? { bundle: bundledTesseract, helper: path.join(bundledTesseract, 'tesseract'), lib: path.join(bundledTesseract, 'lib'), tessdata: path.join(bundledTesseract, 'tessdata') }
+            : resolveBundledTesseractHelper({ app, resourcesPath, projectDir }),
+          platform,
+        );
+      addCandidate({ ready: bundled.ready, engine: bundled.ready ? 'tesseract' : null, reason: bundled.ready ? null : bundled.reason, helper: bundled.helper || null, extraEnv: bundled.extraEnv || {} });
+      const system = validateTesseractHelper(resolvedTesseract, platform);
+      addCandidate({ ready: system.ready, engine: system.ready ? 'tesseract' : null, reason: system.ready ? null : system.reason, helper: system.helper || null, extraEnv: {} });
+      return candidates;
+    }
+    return [{ ready: false, engine: null, reason: 'unsupported_platform', helper: null, extraEnv: {} }];
+  }
+
   function availability() {
-    const config = validateVisionHelper(resolvedPath, platform);
-    return { available: config.ready, engine: config.ready ? 'macos-vision' : null, reason: config.ready ? null : config.reason };
+    const candidates = validateOcrHelper();
+    const config = candidates.find((candidate) => candidate.ready) || candidates[0];
+    return { available: config.ready, engine: config.engine, reason: config.reason };
   }
 
   async function pump() {
@@ -185,14 +361,24 @@ function createLocalOcr({
     if (queued.state.cancelled || queued.generation !== generation) {
       result = { status: 'cancelled' };
     } else {
-      const config = validateVisionHelper(resolvedPath, platform);
-      if (!config.ready) {
-        result = { status: 'unavailable', reason: config.reason };
+      const candidates = validateOcrHelper().filter((candidate) => candidate.ready);
+      if (!candidates.length) {
+        result = { status: 'unavailable', reason: validateOcrHelper()[0].reason };
       } else {
         let image;
         try { image = decodeImageDataUrl(queued.dataUrl); }
         catch { result = { status: 'failed', reason: 'invalid_image' }; }
-        if (image) result = await runVisionHelper({ helper: config.helper, image, spawnImpl, timeoutMs, activeChildren, jobState: queued.state });
+        if (image) {
+          // Try each ready candidate in order; a helper that fails to start
+          // or reports an error falls through to the next one.
+          for (const candidate of candidates) {
+            const runOptions = { helper: candidate.helper, image, spawnImpl, timeoutMs, activeChildren, jobState: queued.state, extraEnv: candidate.extraEnv };
+            result = candidate.engine === 'tesseract'
+              ? await runTesseractHelper(runOptions)
+              : await runVisionHelper(runOptions);
+            if (result.status === 'ready' || result.status === 'cancelled') break;
+          }
+        }
       }
     }
     pendingJobs.delete(queued.state);
@@ -254,7 +440,7 @@ function createLocalOcr({
     }
   }
 
-  return { availability, recognize, cancel, cancelQueued, cancelAll, helperPath: resolvedPath };
+  return { availability, recognize, cancel, cancelQueued, cancelAll, helperPath: resolvedPath, tesseractPath: resolvedTesseract };
 }
 
 module.exports = {
@@ -264,10 +450,16 @@ module.exports = {
   DEFAULT_TIMEOUT_MS,
   OCR_REASON_LABELS,
   OCR_REASON_FALLBACK,
+  TESSERACT_CANDIDATE_PATHS,
   ocrReasonLabel,
   decodeImageDataUrl,
   resolveVisionHelper,
+  resolveTesseractHelper,
+  resolveBundledTesseractHelper,
   validateVisionHelper,
+  validateTesseractHelper,
+  validateBundledTesseractHelper,
   runVisionHelper,
+  runTesseractHelper,
   createLocalOcr,
 };

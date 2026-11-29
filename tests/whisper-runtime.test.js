@@ -359,8 +359,10 @@ test('beforePack chains the Vision helper build and the whisper runtime provisio
   const { beforePack } = require('../scripts/before-pack');
   const projectDir = temporaryDir();
   const previous = process.env.VOLYX_LENS_SKIP_WHISPER_RUNTIME;
+  const previousTesseractSkip = process.env.VOLYX_LENS_SKIP_TESSERACT_RUNTIME;
   const originalLog = console.log;
   process.env.VOLYX_LENS_SKIP_WHISPER_RUNTIME = '1';
+  process.env.VOLYX_LENS_SKIP_TESSERACT_RUNTIME = '1';
   console.log = () => {};
   try {
     // electronPlatformName is linux so the macOS-only Swift build returns early
@@ -371,12 +373,15 @@ test('beforePack chains the Vision helper build and the whisper runtime provisio
         return { available: false };
       },
     });
-    assert.equal(result.status, 'skipped');
+    assert.equal(result.whisper.status, 'skipped');
+    assert.equal(result.tesseract.status, 'skipped');
     assert.ok(fs.existsSync(path.join(projectDir, 'native-bin')), 'the Vision build step still created native-bin');
   } finally {
     console.log = originalLog;
     if (previous === undefined) delete process.env.VOLYX_LENS_SKIP_WHISPER_RUNTIME;
     else process.env.VOLYX_LENS_SKIP_WHISPER_RUNTIME = previous;
+    if (previousTesseractSkip === undefined) delete process.env.VOLYX_LENS_SKIP_TESSERACT_RUNTIME;
+    else process.env.VOLYX_LENS_SKIP_TESSERACT_RUNTIME = previousTesseractSkip;
   }
 });
 

@@ -39,6 +39,10 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Install Tesseract and package license notices
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr
       - name: Cache Electron downloads
         uses: actions/cache@v4
         with:
@@ -76,6 +80,8 @@ jobs:
         run: node scripts/verify-whisper-runtime.js --arch=${{ matrix.arch }}
       - name: Verify the bundled speech worker
         run: npm run verify:speech-package
+      - name: Verify the bundled Tesseract runtime
+        run: npm run verify:tesseract-package -- --arch=${{ matrix.arch }}
 
       - name: Smoke launch the packaged AppImage
         run: |
