@@ -342,18 +342,19 @@
         <details class="s-note-details"><summary>What leaves this device</summary><div id="ai-rules-help" class="s-note">Rules are sent in the system prompt of every live answer request, including Assist, Say, Recap, and typed questions, to whichever provider answers, including the fallback. They are not sent to the connection test, transcription, transcript cleanup, or saved-meeting notes. Stored locally in your Volyx Lens settings; do not paste secrets.</div></details>
         <label class="s-label">Personal context <span class="s-hint">local resume and job description</span></label>
         <div class="context-document" data-kind="resume">
-          <div class="context-document-head"><strong>Resume / CV</strong><label class="context-enable"><input id="context-resume-enabled" type="checkbox" disabled /> Use</label></div>
+          <div class="context-document-head"><strong>Resume / CV</strong><label class="context-enable"><input id="context-resume-enabled" type="checkbox" disabled aria-describedby="context-storage-status context-egress-summary" /> Use</label></div>
           <div id="context-resume-meta" class="context-meta">No resume imported.</div>
           <pre id="context-resume-preview" class="context-preview hidden"></pre>
           <div class="context-actions"><button class="context-import" data-kind="resume" type="button">Import Resume</button><button class="context-remove hidden" data-kind="resume" type="button">Remove</button></div>
         </div>
         <div class="context-document" data-kind="jobDescription">
-          <div class="context-document-head"><strong>Job description</strong><label class="context-enable"><input id="context-jobDescription-enabled" type="checkbox" disabled /> Use</label></div>
+          <div class="context-document-head"><strong>Job description</strong><label class="context-enable"><input id="context-jobDescription-enabled" type="checkbox" disabled aria-describedby="context-storage-status context-egress-summary" /> Use</label></div>
           <div id="context-jobDescription-meta" class="context-meta">No job description imported.</div>
           <pre id="context-jobDescription-preview" class="context-preview hidden"></pre>
           <div class="context-actions"><button class="context-import" data-kind="jobDescription" type="button">Import Job Description</button><button class="context-remove hidden" data-kind="jobDescription" type="button">Remove</button></div>
         </div>
-        <div id="context-storage-status" class="s-note">PDF, DOCX, TXT, or Markdown · 5 MB maximum. Extracted text is stored locally and protected by safeStorage/Keychain where available. Relevant excerpts are sent only when you request an answer.</div>
+        <div id="context-storage-status" class="s-note">PDF, DOCX, TXT, or Markdown · 5 MB maximum. Extracted text is stored locally and protected by safeStorage/Keychain where available. Review “What leaves this device” before enabling documents.</div>
+        <details class="s-note-details"><summary id="context-egress-summary">What leaves this device: answer excerpts and recognition terms</summary><div id="context-egress-detail" class="s-note">Relevant excerpts are sent when an answer is generated, including Auto-assist if enabled. Realtime transcription can seed providers and models that support recognition hints with up to 40 document-derived names and product terms when the session starts. Batch transcription can attach up to 60 document-derived names and product terms, subject to a 900-character cap, to later audio requests. Local speech keeps those terms on this device unless cloud fallback is enabled.</div></details>
         <label class="s-label">Project workspaces <span class="s-hint">local code and document search</span></label>
         <div id="workspace-index-list" aria-live="polite"></div>
         <div class="context-actions"><button id="workspace-index-add" type="button">Choose folder and index</button></div>
@@ -469,8 +470,9 @@
         </div>
         <div id="stt-whisper-note" class="s-note">Whisper models are not bundled with the app. The model you select downloads automatically from Hugging Face the first time offline transcription uses it, so it is not on this device until then. This build does not report Whisper download progress or size: the first offline run may pause while the file downloads, and no warning is shown before it starts.</div>
         <div class="s-field"><label for="stt-local-model">On-device model</label>
-          <select id="stt-local-model"><option value="">Use Whisper model above</option></select>
+          <select id="stt-local-model" aria-describedby="stt-local-model-note speech-model-status"><option value="">Use Whisper model above</option></select>
         </div>
+        <div id="stt-local-model-note" class="s-note">Download a GGUF model to transcribe on macOS, Windows, or Linux without an API key. Parakeet Unified English and Nemotron support streaming; other models use batch transcription.</div>
         <div class="s-field"><label for="stt-speech-backend">Compute backend</label>
           <select id="stt-speech-backend"><option value="auto">Automatic</option><option value="cpu">CPU only</option><option value="gpu">GPU when available</option></select>
         </div>

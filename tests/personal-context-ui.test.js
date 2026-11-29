@@ -2,12 +2,15 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
+const { buildSttTermList, buildSttVocab } = require('../src/transcript-hygiene');
 
 const root = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'renderer', 'index.html'), 'utf8');
 const renderer = fs.readFileSync(path.join(root, 'renderer', 'renderer.js'), 'utf8');
 const preload = fs.readFileSync(path.join(root, 'preload.js'), 'utf8');
 const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+const prompts = fs.readFileSync(path.join(root, 'src', 'prompts.js'), 'utf8');
+const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
 
 test('Settings exposes local resume and job-description import, preview, enable, and removal controls', () => {
   for (const id of ['context-resume-enabled', 'context-jobDescription-enabled', 'context-resume-preview', 'context-jobDescription-preview', 'context-storage-status']) {
@@ -19,6 +22,40 @@ test('Settings exposes local resume and job-description import, preview, enable,
   assert.match(renderer, /volyxLens\.personalContextSetEnabled\(kind, event\.target\.checked\)/);
   assert.match(renderer, /window\.confirm/);
   assert.match(renderer, /preview\.textContent = documentState\.preview/);
+});
+
+test('personal-context controls disclose automatic answer excerpt egress', () => {
+  const disclosure = 'Relevant excerpts are sent when an answer is generated, including Auto-assist if enabled.';
+  for (const source of [html, renderer, readme]) {
+    assert.ok(source.includes(disclosure), `Personal Context copy must say: ${disclosure}`);
+    assert.doesNotMatch(source, /Relevant excerpts are sent only when you request an answer\.|only when you run an answer action/, 'Personal Context copy must not limit excerpt egress to explicit answer requests');
+  }
+  assert.ok(renderer.includes('Your response provider receives selected context when an answer is generated, including Auto-assist if enabled.'), 'onboarding must disclose automatic answer generation');
+  assert.match(main, /runFeature\('auto-assist', question\)/, 'detected questions must be able to invoke Auto-assist automatically');
+  assert.match(prompts, /['"]auto-assist['"]:\s*\{[\s\S]*?usesPersonalContext:\s*true/, 'Auto-assist must use personal context');
+});
+
+test('personal-context storage status preserves secure, locked, and plaintext states', () => {
+  assert.match(html, /Extracted text is stored locally and protected by safeStorage\/Keychain where available\./);
+  assert.match(renderer, /Extracted text is encrypted with safeStorage \/ macOS Keychain\./);
+  assert.match(renderer, /extracted text uses a local 0600 plaintext fallback/);
+});
+
+test('personal-context controls disclose route-specific vocabulary limits and local fallback', () => {
+  const disclosure = [
+    'Realtime transcription can seed providers and models that support recognition hints with up to 40 document-derived names and product terms when the session starts.',
+    'Batch transcription can attach up to 60 document-derived names and product terms, subject to a 900-character cap, to later audio requests.',
+    'Local speech keeps those terms on this device unless cloud fallback is enabled.',
+  ];
+  for (const source of [html, renderer, readme]) {
+    for (const sentence of disclosure) assert.ok(source.includes(sentence), `Personal Context copy must say: ${sentence}`);
+    for (const stale of [
+      'up to 40 names and product terms from them also seed transcription vocabulary',
+      'may be sent to your configured transcription provider when Listening starts',
+      'Realtime transcription seeds the configured provider with up to 40',
+      'Local speech keeps those terms on this device.',
+    ]) assert.equal(source.includes(stale), false, `Personal Context copy must not say: ${stale}`);
+  }
 });
 
 test('personal-context IPC is narrow and file paths remain in the main process', () => {

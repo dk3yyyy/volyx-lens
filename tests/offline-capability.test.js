@@ -51,11 +51,12 @@ test('the settings UI disables the toggle and explains why', () => {
   assert.match(renderer, /offlineToggle\.disabled = offlineUnavailable/);
 });
 
-test('advertised copy says the binary is required', () => {
+test('advertised copy separates the GGUF worker from the legacy binary requirement', () => {
   const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
   assert.match(readme, /requires a `whisper-server` binary/);
   const site = fs.readFileSync(path.join(root, 'website', 'index.html'), 'utf8');
-  assert.match(site, /macOS needs a configured whisper-server binary/);
+  assert.match(site, /The GGUF worker runs on macOS, Windows, and Linux/);
+  assert.match(site, /Legacy Local Whisper is optional and separate; it needs a configured whisper-server binary on macOS\./);
 });
 
 test('every offered whisper model has a published file', () => {

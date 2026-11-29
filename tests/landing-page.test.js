@@ -188,6 +188,21 @@ test('theme follows the OS until a choice is stored, with a no-JS fallback', () 
   assert.match(script, /Switch to dark mode \(currently light\)/);
 });
 
+test('privacy policy distinguishes answer, Task Context, and Slides capture', () => {
+  const privacy = read('privacy.html');
+  for (const sentence of [
+    'Microphone and system audio are captured while Listening is on and the relevant channel is enabled.',
+    'The optional Live Mic test captures a short microphone sample only when you start it.',
+    'Screen captures happen for an explicit answer action such as Assist or Solve, when you choose Add Task Context screen, or when you enable Slides.',
+    'Slides samples the display about every three seconds, independently of Listening.',
+    'Capture status is visible in the panel.',
+    'Task Context captures and slide previews stay in memory and are not sent to a provider automatically.',
+  ]) {
+    assert.ok(privacy.includes(sentence), `privacy policy must say: ${sentence}`);
+  }
+  assert.equal(privacy.includes('Screen, microphone and system audio are captured only when you enable the relevant source and ask for an answer.'), false);
+});
+
 test('site ships legal, 404, discovery and icon surfaces with per-page metadata', () => {
   const privacy = read('privacy.html');
   const notFound = read('404.html');
