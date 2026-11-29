@@ -30,6 +30,7 @@
     "release:check": "node scripts/sync-version.js --check && node scripts/check-macos-release.js",
     "verify:vision-ocr-package": "node scripts/verify-vision-ocr-package.js",
     "verify:speech-package": "node scripts/verify-speech-worker-package.js",
+    "verify:tesseract-package": "node scripts/verify-tesseract-package.js",
     "test:native": "bash scripts/test-native-swift.sh",
     "test:speech-native": "cargo test --manifest-path native/speech-worker/Cargo.toml --locked",
     "test:native:verbose": "bash scripts/test-native-swift.sh --verbose",
@@ -84,7 +85,8 @@
           "whisper.dll",
           "ggml*.dll",
           "libwhisper.so*",
-          "libggml*.so*"
+          "libggml*.so*",
+          "tesseract/**/*"
         ]
       }
     ],
