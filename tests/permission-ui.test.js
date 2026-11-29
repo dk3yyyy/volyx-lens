@@ -137,10 +137,10 @@ test('replayable tutorial covers channels, task context, auto-assist, smart togg
   assert.match(renderer, /stepLabel: 'Smart toggle'/);
   assert.match(renderer, /fast.*model|fast.*model/);
   assert.match(renderer, /exact model IDs for each tier, including on custom OpenAI-compatible endpoints like Ollama/);
-  assert.match(renderer, /stepLabel: 'Transcription'/);
-  assert.match(renderer, /Local whisper/);
+  assert.match(renderer, /stepLabel: 'Local or cloud speech'/);
+  assert.match(renderer, /Local GGUF speech/);
   assert.match(renderer, /Cloud STT/);
-  assert.match(renderer, /transcribed in memory and never written to disk/);
+  assert.match(renderer, /No API key/);
   assert.match(renderer, /function updateSmartToggleModelIds\(\)/);
   assert.match(renderer, /smartBtn\.title = `Smart/);
   assert.match(renderer, /smartBtn\.setAttribute\('aria-label', `Smart toggle/);

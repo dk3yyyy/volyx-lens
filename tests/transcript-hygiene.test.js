@@ -49,6 +49,21 @@ test('buildSttVocab prioritizes personal terms over the generic base and caps th
   assert.ok(!/, $/.test(vocab), 'no dangling comma');
 });
 
+test('personal-context vocabulary builders distinguish realtime and batch limits', () => {
+  const personalContext = Array.from({ length: 80 }, (_, index) => `Term${String(index + 1).padStart(2, '0')}`).join(' ');
+  const realtimeTerms = buildSttTermList({ personalContext, base: '' });
+  assert.equal(realtimeTerms.length, 40, 'realtime accepts only 40 document-derived terms');
+  assert.equal(realtimeTerms.at(-1), 'Term40');
+
+  const batchTerms = buildSttVocab({ personalContext, base: '' }).split(', ');
+  assert.equal(batchTerms.length, 60, 'batch keeps up to 60 document-derived terms before the character cap');
+  assert.equal(batchTerms.at(-1), 'Term60');
+
+  const longContext = Array.from({ length: 80 }, (_, index) => `DocumentTerm${String(index + 1).padStart(2, '0')}${'x'.repeat(24)}`).join(' ');
+  const cappedBatchTerms = buildSttVocab({ personalContext: longContext, base: '' });
+  assert.ok(cappedBatchTerms.length > 0 && cappedBatchTerms.length <= 900, 'batch vocabulary stays within 900 characters');
+});
+
 test('buildSttVocab with empty context returns the base vocabulary', () => {
   assert.equal(buildSttVocab({}), BASE_STT_VOCAB);
   assert.equal(buildSttVocab({ personalContext: '' }), BASE_STT_VOCAB);

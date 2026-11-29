@@ -2834,7 +2834,9 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     const storage = state.locked ? 'Secure storage is locked; documents cannot be read or changed.'
       : (state.secure ? 'Extracted text is encrypted with safeStorage / macOS Keychain.' : 'Warning: safeStorage is unavailable; extracted text uses a local 0600 plaintext fallback.');
     const warning = state.warning ? ` ${state.warning}` : '';
-    $('#context-storage-status').textContent = `PDF, DOCX, TXT, or Markdown · 5 MB maximum. ${storage}${warning} Relevant excerpts are sent only when you request an answer.`;
+    const egress = 'Relevant excerpts are sent when an answer is generated, including Auto-assist if enabled. Realtime transcription can seed providers and models that support recognition hints with up to 40 document-derived names and product terms when the session starts. Batch transcription can attach up to 60 document-derived names and product terms, subject to a 900-character cap, to later audio requests. Local speech keeps those terms on this device unless cloud fallback is enabled.';
+    $('#context-storage-status').textContent = `PDF, DOCX, TXT, or Markdown · 5 MB maximum. ${storage}${warning} Review “What leaves this device” before enabling documents.`;
+    $('#context-egress-detail').textContent = egress;
   }
 
   function renderWorkspaceIndex() {
@@ -5262,7 +5264,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       kicker: 'Bring your own model',
       note: 'Keys stay in the main process and use macOS Keychain-backed safeStorage when available.',
       title: 'Connect your AI provider.',
-      body: '<p>Choose OpenAI, Anthropic, Gemini, <span class="hl">Azure Foundry</span>, DeepSeek, Groq, OpenRouter, <span class="hl">NVIDIA</span>, <span class="hl">Opencode</span>, <span class="hl">Opencode Go</span>, <span class="hl">Custom</span>, or a local <span class="hl">Ollama</span> server. Your provider receives context only when you run an answer action.</p><div class="ob-note">Response and transcription providers are configured separately.</div>',
+      body: '<p>Choose OpenAI, Anthropic, Gemini, <span class="hl">Azure Foundry</span>, DeepSeek, Groq, OpenRouter, <span class="hl">NVIDIA</span>, <span class="hl">Opencode</span>, <span class="hl">Opencode Go</span>, <span class="hl">Custom</span>, or a local <span class="hl">Ollama</span> server. Your response provider receives selected context when an answer is generated, including Auto-assist if enabled. Transcription providers receive audio and recognition terms while Listening is on.</p><div class="ob-note">Response and transcription providers are configured separately.</div>',
       buttons: [{ icon: 'settings', label: 'Open provider settings', detail: 'Add a key, endpoint, and model names', action: async () => {
         obResumeAfterSettings = true;
         obScrim.classList.add('hidden');
@@ -5323,13 +5325,13 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       body: '<p>The toolbar <span class="hl">Smart toggle</span> switches between your <span class="hl">fast</span> model (quick, everyday answers) and your <span class="hl">smart</span> model (deeper reasoning). Hover the toggle to see the exact model IDs for each tier, including on custom OpenAI-compatible endpoints like Ollama. Configure which model each mode uses per provider in Settings.</p><div class="ob-note">Smart mode may take noticeably longer to respond.</div>'
     },
     {
-      stepLabel: 'Transcription',
+      stepLabel: 'Local or cloud speech',
       icon: 'message-circle',
       kicker: 'Speech that stays yours',
-      note: 'Choose where audio is converted to text.',
+      note: 'Choose Local GGUF or Cloud STT in Settings → Listening.',
       firstRun: false,
-      title: 'Local or cloud STT.',
-      body: '<p><span class="hl">Local whisper</span> runs entirely on your device when a whisper-server binary is configured — audio is transcribed in memory and never written to disk. <span class="hl">Cloud STT</span> (like Deepgram) offers richer accuracy and faster setup. Choose in Listening settings, under transcription provider.</p><div class="ob-note">Your transcript is only sent to a transcription provider you have configured; otherwise it stays local.</div>'
+      title: 'Local or cloud speech.',
+      body: '<p><span class="hl">Local GGUF speech</span> works on macOS, Windows, and Linux after a model download in Settings → Listening. No API key.</p>'
     },
     {
       stepLabel: 'Ready',

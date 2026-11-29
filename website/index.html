@@ -339,7 +339,7 @@
                 <li><strong>DeepSeek</strong><span>Responses</span></li>
               </ul>
               <ul>
-                <li><strong>Groq</strong><span>Responses + Whisper</span></li>
+                <li><strong>Groq</strong><span>Responses + batch transcription</span></li>
                 <li><strong>OpenRouter</strong><span>Responses</span></li>
                 <li><strong>NVIDIA</strong><span>Responses</span></li>
                 <li><strong>Opencode Go</strong><span>Hosted responses</span></li>
@@ -373,7 +373,7 @@
           </div>
           <div>
             <dt>Local transcription</dt>
-            <dd>Local Whisper ships in the Windows and Linux packages, off by default; the model downloads on first use. It is not bundled on macOS; point the app at your own <code>whisper-server</code>. Windows also needs the Microsoft Visual C++ Redistributable.</dd>
+            <dd>The GGUF worker runs on macOS, Windows, and Linux after you download a model in Settings → Listening → On-device model. Offline-first transcription is off by default. Parakeet Unified English and Nemotron support streaming; other models use batch transcription. Local inference needs no API key. Legacy Local Whisper is optional and separate; it needs a configured whisper-server binary on macOS. The legacy server is bundled on Windows x64 and Linux x64/arm64; Windows also needs the Microsoft Visual C++ Redistributable.</dd>
           </div>
         </dl>
       </div>
@@ -428,7 +428,7 @@
           </details>
           <details>
             <summary>Updates check GitHub every six hours</summary>
-            <p>Volyx Lens asks api.github.com for the latest release. The request includes your IP address and user agent. Unsigned Windows and macOS builds only notify; Linux AppImages update in place, and nothing installs without your action. Turn update checks off in Settings → Updates.</p>
+            <p>Volyx Lens asks api.github.com for the latest release. The request includes your IP address and user agent. All v0.9.0 builds are unsigned and notify only. Download and install updates manually from the release page. Turn update checks off in Settings → Updates.</p>
           </details>
           <details>
             <summary>Keys are stored on your machine, not on a Volyx server</summary>
@@ -436,7 +436,7 @@
           </details>
           <details>
             <summary>What works offline</summary>
-            <p>Ollama gives offline responses. Local Whisper gives offline batch transcription on Windows and Linux after you enable it and download a model; macOS needs a configured whisper-server binary.</p>
+            <p>Ollama gives offline responses. The GGUF worker gives offline transcription on macOS, Windows, and Linux after you download a model in Settings → Listening → On-device model. Parakeet Unified English and Nemotron support streaming; other models use batch transcription. Legacy Local Whisper is a separate optional batch path and needs a configured <code>whisper-server</code> on macOS.</p>
           </details>
           <details>
             <summary>Recording law is still your responsibility</summary>

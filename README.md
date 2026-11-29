@@ -57,7 +57,7 @@ Use your screen, voice, meeting audio, and saved Task Context with the AI provid
 
 Volyx Lens is a compact glass overlay, a private AI assistant for macOS, Windows, and Linux (Linux support is experimental), that can use three intentionally separate inputs:
 
-- **Screen:** screenshots are captured only for an explicit screen-based action.
+- **Screen:** screenshots are captured for explicit screen-based actions. Opt-in Slides also samples the display independently of Listening.
 - **Microphone / “You”:** your voice is transcribed on its own channel.
 - **System audio / “Them”:** meeting audio is captured per platform — ScreenCaptureKit helper on macOS, system-audio loopback on Windows, and a PulseAudio/PipeWire monitor on Linux (best-effort).
 
@@ -73,7 +73,7 @@ Nothing is routed through a Volyx Lens-operated server. Provider requests go dir
 - **Meeting history and recovery:** when enabled, finalized meetings and an in-progress transcript checkpoint are saved on device. After an unexpected exit, choose whether to restore or discard the draft.
 - **Meeting notes:** generate structured notes (Summary, Key Points, Decisions, Action Items, Follow-Up) for saved records using your configured provider, with long-meeting confirmation before paid requests. Notes persist in meeting history.
 - **Inspectable meeting memory:** explicitly save generated notes, inspect and edit each saved entry, disable individual entries, and delete them without changing the source transcript.
-- **Slide tracking:** optional local slide-change detection while listening, with bounded in-memory previews and nearby transcript context; no automatic provider requests.
+- **Slide tracking:** optional local slide-change detection independent of Listening, with bounded in-memory previews and nearby transcript context; no automatic provider requests.
 - **Local speech models:** download a version-pinned model on demand, verify its SHA-256 before loading, and transcribe offline on macOS, Windows, and Linux. The registry includes Parakeet Unified English, Parakeet Ultra (batch-only), Whisper large-v3-turbo, Qwen3-ASR, Cohere Transcribe, SenseVoice, and Nemotron ASR. Parakeet Unified English and Nemotron support native streaming; other models, including Parakeet Ultra, use local batch inference. A pinned Silero neural VAD model gates speechless batch audio, with RMS detection retained as fallback. Settings can select Automatic, CPU-only, or GPU-when-available compute; GPU load failure or batch inference OOM falls back to CPU.
 - **Provider choice:** 12 response providers (OpenAI, Anthropic, Gemini, Azure Foundry, DeepSeek, Groq, OpenRouter, NVIDIA, a local Ollama server, Opencode, Opencode Go, or any Custom OpenAI-compatible server). Realtime transcription runs on OpenAI, Azure Foundry, Deepgram, or Azure AI Speech; batch transcription can use OpenAI, Gemini, Groq Whisper, legacy local Whisper, or the local GGUF engine. OpenAI and Azure support both roles.
 - **Transcription language:** pick a language or let providers auto-detect; the selection is honored per job and normalized for cloud and local speech routes.
@@ -96,7 +96,7 @@ These captures come from the current Electron UI test harness. Provider values s
         <img src="docs/onboarding-welcome.png" alt="Volyx Lens welcome screen introducing screen, voice, and assistance features" />
       </a>
       <br />
-      <sub><strong>Guided onboarding</strong>: five steps on first run — ten when reopened from Settings — for permissions, providers, sharing, and readiness.</sub>
+      <sub><strong>Guided onboarding</strong>: six steps on first run — eleven when reopened from Settings — for permissions, providers, sharing, and readiness.</sub>
     </td>
     <td width="50%" align="center">
       <a href="docs/settings-providers.png">
@@ -183,7 +183,7 @@ Ad-hoc verification builds are produced as workflow artifacts from the Actions t
 | Capability | macOS | Windows | Linux |
 |---|---|---|---|
 | Release artifact | Unsigned DMG (signed and notarized once credentials are configured) | NSIS installer via release CI | AppImage (x64/arm64) via release CI |
-| Auto-update | ✅ Signed builds only; the unsigned DMGs carry no updater metadata | ✅ Signed installers only; the unsigned installer publishes no `latest.yml` | ✅ AppImages update in place; no signing step exists for them |
+| Auto-update | Manual for v0.9.0; notify only | Manual for v0.9.0; notify only | Manual for v0.9.0; notify only |
 | Microphone (You channel) | ✅ | ✅ | ✅ |
 | Screen + coding help | ✅ | ✅ | ✅ |
 | Meeting audio (Them channel) | ✅ ScreenCaptureKit helper | ✅ system-audio loopback | ⚠️ best-effort via PulseAudio/PipeWire monitor |
@@ -250,7 +250,7 @@ Each provider stores separate **Fast** and **Smart** model/deployment names, so 
 | **Google Gemini** | responses + batch transcription | Gemini API key |
 | **Azure Foundry** | responses + realtime transcription | resource key, official resource endpoint, and exact deployment names |
 | **DeepSeek** | text and screen | Flash reads screenshots; Smart (V4 Pro) is text-only, so turn Smart off or pick another provider for screen features |
-| **Groq** | text responses | API key; fast Llama models served on Groq's LPU |
+| **Groq** | responses + batch transcription | API key; fast Llama responses and Groq Whisper batch transcription |
 | **OpenRouter** | responses | API key; routes to many hosted models with one key |
 | **NVIDIA** | responses | API key from build.nvidia.com; OpenAI-compatible Nemotron and hosted open models (`https://integrate.api.nvidia.com/v1`); vision requires a VLM model (e.g. `meta/llama-3.2-11b-vision-instruct`) |
 | **Ollama** | local responses | no key; local server with the OpenAI-compatible API (`http://localhost:11434/v1`); pull a model first |
@@ -262,9 +262,9 @@ Each provider stores separate **Fast** and **Smart** model/deployment names, so 
 | **Local GGUF models** | offline batch; streaming for supported models | macOS x64/arm64, Windows x64, and Linux x64/arm64. Models download only when requested, are stored in `~/.volyx-lens/speech-models`, and are checked against pinned revision, size, and SHA-256 before loading. Once downloaded, inference works offline without an API key. Model licenses vary; review each license in Settings before downloading. |
 | **Legacy local Whisper** | optional offline batch transcription | requires a `whisper-server` binary and a downloaded whisper.cpp model. Windows x64 and Linux x64/arm64 packages ship the pinned server. macOS packages do not ship this legacy server; Intel Macs require `VOLYX_LENS_WHISPER_SIDECAR_BIN`. |
 
-On Windows, legacy local Whisper also needs the Microsoft Visual C++ 2015-2022 Redistributable. The local GGUF runtime is based on the pinned [`transcribe.cpp`](https://github.com/anomalyco/transcribe.cpp) backend and ships a portable CPU worker for macOS x64/arm64, Windows x64, and Linux x64/arm64. macOS uses Metal when available. Windows/Linux Vulkan support is an opt-in source build (`VOLYX_LENS_SPEECH_VULKAN=1`) and requires the platform Vulkan loader and driver; normal packages remain CPU-only there. Automatic/GPU load failure or batch inference OOM falls back to CPU, and Settings shows the active backend. The worker loads one model in one session and keeps per-channel stream state, with inference serialized in arrival order; two channels do not load the model twice. Cloud fallback remains separately controlled by the Listening setting.
+On Windows, legacy local Whisper also needs the Microsoft Visual C++ 2015-2022 Redistributable. The local GGUF runtime is based on the pinned [`transcribe.cpp`](https://github.com/anomalyco/transcribe.cpp) backend and ships a portable CPU worker for macOS x64/arm64, Windows x64, and Linux x64/arm64. macOS uses Metal when available. Windows/Linux Vulkan support is an opt-in source build (`VOLYX_LENS_SPEECH_VULKAN=1`) and requires the platform Vulkan loader and driver; normal packages remain CPU-only there. Automatic/GPU load failure or batch inference OOM falls back to CPU, and Settings shows the active backend. For two-channel streaming, the app attempts a separate model session per channel; if the second session cannot load, buffered audio is preserved for one-model local batch fallback. Cloud fallback remains separately controlled by the Listening setting.
 
-Choose a key that covers the features you use. A restricted OpenAI project key that only allows chat returns `403` on transcription. Anthropic has no speech-to-text, so pair it with an OpenAI, Gemini, Deepgram, Azure, or local Whisper key for listening. Gemini covers chat and transcription with one key.
+Choose a key that covers the features you use. A restricted OpenAI project key that only allows chat returns `403` on transcription. Anthropic has no speech-to-text, so pair it with an OpenAI, Gemini, Deepgram, or Azure key, or use a downloaded local GGUF model for listening. Local inference needs no API key. Gemini covers chat and transcription with one key.
 
 Keys stay in the Electron main process and are protected with `safeStorage` / macOS Keychain where available. The renderer receives credential status, not stored secret values. Settings warns if secure storage is unavailable. An older plaintext credential record is rewritten so the file no longer holds the keys in the clear on first load, whether or not a keyring is available.
 
@@ -325,7 +325,7 @@ Deleting one meeting or a selection is recoverable: the record moves to a delete
 
 Slide tracking is off by default. Turn it on with the **Slides** switch in the transcript toolbar, or in **Settings → Listening → Track presentation slides**. It is independent of Listening: starting or stopping the microphone never changes it. Turning it on starts tracking, and turning it off clears the tracked previews immediately. Volyx Lens samples the display containing its window about every three seconds. Frame comparison happens locally; a preview is retained only after a stable visual change, with up to four nearby finalized transcript turns when available. The in-memory history is limited to 20 previews and 8 MB total.
 
-Tracked previews and transcript excerpts are bounded, kept in memory only, and shown in the transcript workspace while tracking is active. Use **Clear** at any time. They are cleared when Listening stops, a new session starts, or the transcript is cleared. This feature does not send screenshots or transcript excerpts to a provider automatically.
+Tracked previews and transcript excerpts are bounded, kept in memory only, and shown in the transcript workspace while tracking is active. Use **Clear** at any time. Stopping Listening does not change slide tracking or clear its previews. Turning it off, starting a New Session, or clearing the transcript clears tracked previews. This feature does not send screenshots or transcript excerpts to a provider automatically.
 
 ## How it works
 
@@ -352,7 +352,7 @@ For a deeper dive into the process split, preload bridge surface, provider routi
 - **No Volyx Lens-operated account, intermediary server, or product telemetry.** Selected third-party providers still receive the data required for explicit requests and apply their own terms and pricing.
 - **Consent and disclosure matter.** Get any required consent before capturing or transcribing other people's speech, and disclose AI assistance wherever rules or expectations require it. Never use privacy controls to evade those obligations.
 - **No persistent screenshots or audio.** Volyx Lens keeps active session media in memory; New Session or emergency quit clears it.
-- **Bounded personal context.** Imported documents store extracted text and status, not the original file path or raw document, and send only relevant bounded excerpts for answer-oriented actions. While personal-context documents are enabled, up to 40 names and product terms from them also seed speech-recognition vocabulary, so those terms reach your transcription provider with the session (batch prompt, Deepgram keyterms, or Azure Speech phrases). Disable the documents and they stop being sent; a short fixed list of generic transcription words remains.
+- **Bounded personal context.** Imported documents store extracted text and status, not the original file path or raw document, and keep answer excerpts bounded. Relevant excerpts are sent when an answer is generated, including Auto-assist if enabled. Realtime transcription can seed providers and models that support recognition hints with up to 40 document-derived names and product terms when the session starts. Batch transcription can attach up to 60 document-derived names and product terms, subject to a 900-character cap, to later audio requests. Local speech keeps those terms on this device unless cloud fallback is enabled. Disable the documents and they stop being sent; a short fixed list of generic transcription words remains.
 - **Sandboxed UI.** Chromium sandboxing, context isolation, no renderer Node integration, restrictive CSP, denied popup/navigation requests, and bounded IPC payloads are enabled.
 - **Protected secrets.** Credentials are accessed in the main process and use `safeStorage` / Keychain when available.
 - **Explicit expensive requests.** Large multi-image requests, multi-part long-meeting recaps, and multi-request transcript cleanups require confirmation.

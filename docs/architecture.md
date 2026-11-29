@@ -58,7 +58,7 @@ The preload script (`preload.js`) is the only sanctioned channel between the two
 | Updates | `updateGetState`, `updateCheck`, `updateDownload`, `updateInstall`, `updateOpenReleases` |
 | Provider testing | `testResponseProvider`, `providerCapability`, `testRealtime`, `startLiveTranscriptionTest`, `finishLiveTranscriptionTest`, `liveTranscriptionPcm`, `retryRealtime` |
 | Permissions | `requestPermission`, `permissionStatus`, `openPermissionSettings` |
-| Slide tracking | `slideTrackingClear`, `slideTrackingReview` |
+| Slide tracking | `slideTrackingClear`, `slideTrackingSetEnabled`, `slideTrackingReview` |
 | Context menu | `showContextMenu` |
 | Audio streaming | `micPcm`, `systemPcm` |
 | Window | `setIgnoreMouse`, `setWindowCollapsed`, `setModalState`, `openPane` |
@@ -154,15 +154,21 @@ The local GGUF path is separate from the legacy whisper.cpp server:
 
 ## Capture pipelines
 
-Volyx Lens maintains three intentionally separate capture pipelines. Each has its own lifecycle, format, and transport to the main process.
+Volyx Lens keeps microphone, system audio, and answer/Task Context screen capture in separate pipelines. Slide tracking has its own opt-in screen-sampling lifecycle. Each has its own trigger, format, and transport to the main process.
 
 ### Screen capture
 
-- **Trigger:** explicit user action (Assist, Solve, Add Task Context).
+- **Trigger:** explicit answer action (Assist, Solve) or explicit **Add Task Context** capture. Recurring slide sampling is separate; see **Slide tracking** below.
 - **macOS:** `desktopCapturer` + optional Apple Vision OCR (`volyx-lens-vision-ocr` native helper).
 - **Windows / Linux:** `desktopCapturer`; no local OCR (falls back to recency/pinned ranking).
 - **Format:** compressed JPEG/PNG data URL, SHA-256 deduplicated, bounded in-memory store (max 39 images per request, including the current screen).
 - **Transport:** captured in the main process through `desktopCapturer`; the `ask` payload carries only mode, text, and confirmation flags. Main attaches the selected images after the user asks.
+
+### Slide tracking
+
+- **Trigger:** the opt-in **Slides** switch or **Settings → Listening → Track presentation slides**. A previously enabled setting starts sampling at app readiness.
+- **Lifecycle:** independent of Listening. The display is sampled about every three seconds. Stopping Listening does not change slide tracking or clear its previews. Turning it off, starting a New Session, or clearing the transcript clears tracked previews.
+- **Storage and routing:** `src/slide-tracking.js` keeps at most 20 stable-change previews (8 MB) in memory. Frame comparison is local, and no screenshot or transcript excerpt goes to a provider until the user explicitly confirms a slide review.
 
 ### Microphone (You channel)
 
@@ -205,13 +211,13 @@ Volyx Lens maintains three intentionally separate capture pipelines. Each has it
 - `src/meeting-notes.js` and `src/transcript-cleanup.js` run one model job at a time over saved meetings, require confirmation for multi-request work, and store the source hash with generated notes.
 - `src/workspace-index.js` stores an FTS5 index of explicitly selected text/source files in the app's local user-data folder. Folder selection and index removal are main-process IPC operations; workspace search is disabled until the user enables that folder. The index is not encrypted by Volyx Lens, refresh is user-triggered, and incomplete indexes are excluded from answer context.
 - `src/inspectable-memory.js` formats notes into a bounded versioned memory record and performs lexical retrieval. Memory is stored inside its source meeting record, so retention, backups, and deletion remain tied to meeting history; entries are included only after explicit user save and per-entry/global enablement.
-- `src/slide-tracking.js` samples the screen while listening and keeps at most 20 previews (8 MB) in memory; it never calls a provider.
+- `src/slide-tracking.js` samples the screen independently of Listening and keeps at most 20 previews (8 MB) in memory; it never calls a provider automatically.
 
 ## Update path
 
-A build is described by two separate capabilities. `installable` means it can download and install in place, which requires a signed release build. `supported` means it can check at all, which is true for any packaged build on a supported platform: an unsigned DMG or installer checks through `src/release-check.js` and `src/release-check-client.js` against the public GitHub Releases API, reports `available` with `installable: false`, and the renderer's action opens the release page instead of downloading. The scheduler and the notification path only require `supported`.
+A build is described by two separate capabilities. `installable` means it can download and install in place, which requires a packaged release build marked installable. `supported` means it can check at all, which is true for any packaged build on a supported platform: an unsigned DMG, installer, or AppImage checks through `src/release-check.js` and `src/release-check-client.js` against the public GitHub Releases API, reports `available` with `installable: false`, and the renderer's action opens the release page instead of downloading. The scheduler and the notification path only require `supported`.
 
-`src/update-manager.js` uses `electron-updater` with per-platform publish metadata (`latest.yml` for Windows; on Linux the name is the channel plus the platform suffix, `latest-x64-linux.yml` and `latest-arm64-linux-arm64.yml`, composed by `src/update-metadata.js` so the workflow publishes the name the client requests). Windows publishes that metadata only for a signed installer, so the unsigned installer ships with no `latest.yml` and no auto-update channel, while the tag-triggered Linux release publishes it for the unsigned AppImages and they do update in place. macOS auto-update is only published for signed builds; the current unsigned DMGs ship without updater metadata.
+`src/update-manager.js` uses `electron-updater` with per-platform publish metadata (`latest.yml` for Windows; on Linux the name is the channel plus the platform suffix, `latest-x64-linux.yml` and `latest-arm64-linux-arm64.yml`, composed by `src/update-metadata.js` so the workflow publishes the name the client requests). The current unsigned v0.9.0 packages publish no updater metadata on macOS, Windows, or Linux. They notify through the public release checker and require a manual download and install. A future signed release can publish updater metadata and install in place; that is separate from the current unsigned packages.
 
 Before a release job uploads, `scripts/verify-release-assets.js` checks the file set against `src/release-assets.js`: no duplicate installer, AppImage, or macOS archive for an architecture, a checksum beside each Windows and Linux artifact, and a `latest*.yml` name that matches the channel the client requests (or no metadata where the build intentionally publishes none). Five workflows run it before upload.
 
