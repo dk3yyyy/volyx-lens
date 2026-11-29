@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { contextMenuTemplate, KINDS } = require('../src/context-menu');
+const { contextMenuTemplate, macApplicationMenuTemplate, KINDS } = require('../src/context-menu');
 
 const root = path.join(__dirname, '..');
 const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
@@ -85,4 +85,20 @@ test('the menu is wired through the bridge and the main process', () => {
   assert.match(renderer, /kind: 'editable'/);
   assert.match(renderer, /kind: 'history-row'/);
   assert.match(renderer, /kind: 'transcript-turn'/);
+});
+
+test('macOS application menu provides Edit roles for LSUIElement inputs without claiming Cmd+H', () => {
+  const template = macApplicationMenuTemplate('Volyx Lens');
+  assert.equal(template.length, 2);
+  assert.equal(template[0].label, 'Volyx Lens');
+  assert.deepEqual(template[0].submenu.map((item) => item.role), ['quit']);
+  assert.equal(template[1].label, 'Edit');
+  const editRoles = template[1].submenu.filter((item) => item.role).map((item) => item.role);
+  assert.deepEqual(editRoles, ['undo', 'redo', 'cut', 'copy', 'paste', 'selectAll']);
+  assert.equal(macApplicationMenuTemplate('')[0].label, 'Volyx Lens');
+
+  const ready = main.slice(main.indexOf('app.whenReady().then(() => {'));
+  const darwinReady = ready.match(/if \(process\.platform === 'darwin'\) \{[\s\S]*?\n  \}/);
+  assert.ok(darwinReady, 'darwin readiness block exists');
+  assert.match(darwinReady[0], /Menu\.setApplicationMenu\(Menu\.buildFromTemplate\(macApplicationMenuTemplate\(app\.name\)\)\)/);
 });
