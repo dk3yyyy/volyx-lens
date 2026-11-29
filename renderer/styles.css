@@ -913,8 +913,10 @@ body:has(#onboard-scrim:not(.hidden)) #app {
 .shortcut-status-row.unavailable { border: 1px solid rgba(255,151,151,0.2); background: rgba(255,102,120,0.055); }
 .shortcut-status-row.unavailable span { color: #FFB5B5; }
 .shortcut-status-row[data-shortcut="quit"] button { color: #FFB5B5; border-color: rgba(255,102,120,0.25); }
-.shortcut-status-actions { display: flex; gap: 6px; align-items: center; }
-.shortcut-row-actions { display: flex; gap: 5px; align-items: center; }
+.shortcut-status-actions { display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; flex-shrink: 0; }
+.shortcut-row-actions { display: flex; flex-wrap: nowrap; gap: 5px; align-items: center; flex-shrink: 0; }
+.shortcut-status-actions button, .shortcut-row-actions button { white-space: nowrap; }
+#provider-catalog-count { margin-left: 4px; }
 .shortcut-rebind-hint { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 12%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); color: var(--accent-soft); font-size: 11px; }
 .shortcut-rebind-hint button { border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); background: color-mix(in srgb, var(--accent) 15%, transparent); color: #fff; border-radius: 8px; padding: 3px 7px; font: 600 11px var(--font); cursor: pointer; }
 .shortcut-rebind-hint button:hover { background: color-mix(in srgb, var(--accent) 25%, transparent); }
