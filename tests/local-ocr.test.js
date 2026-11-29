@@ -226,7 +226,14 @@ test('Linux OCR resolves a system Tesseract and validates it, or reports it miss
 
 test('Linux OCR via system Tesseract recognizes a screen when installed', async () => {
   const fixture = tesseractFixture();
-  const runner = createLocalOcr({ platform: 'linux', tesseractPath: fixture });
+  const runner = createLocalOcr({
+    platform: 'linux',
+    tesseractPath: fixture,
+    spawnImpl: () => fakeChild((child) => setImmediate(() => {
+      child.stdout.emit('data', Buffer.from('hello linux\n'));
+      child.emit('close', 0);
+    })),
+  });
   assert.deepEqual(runner.availability(), { available: true, engine: 'tesseract', reason: null });
   assert.deepEqual(await runner.recognize(image('screen')), { status: 'ready', text: 'hello linux', truncated: false });
 });
@@ -255,12 +262,79 @@ test('Linux OCR prefers the bundled Tesseract and passes it its own libraries an
   assert.ok(String(seenEnv.LD_LIBRARY_PATH).startsWith(path.join(bundle, 'lib')));
 });
 
-test('Linux OCR falls through to system Tesseract when the bundled binary fails', async () => {
+test('an explicit path to the bundled Tesseract retains its environment without a duplicate spawn', async () => {
+  const bundle = bundledTesseractFixture();
+  const helper = path.join(bundle, 'tesseract');
+  const spawned = [];
+  const runner = createLocalOcr({
+    platform: 'linux',
+    bundledTesseract: bundle,
+    tesseractPath: helper,
+    env: { PATH: '' },
+    spawnImpl: (spawnedHelper, args, options) => {
+      spawned.push({ helper: spawnedHelper, env: options.env });
+      return fakeChild((child) => setImmediate(() => {
+        child.stdout.emit('data', Buffer.from('bundled text'));
+        child.emit('close', 0);
+      }));
+    },
+  });
+  assert.deepEqual(runner.availability(), { available: true, engine: 'tesseract', reason: null });
+  assert.deepEqual(await runner.recognize(image('screen')), { status: 'ready', text: 'bundled text', truncated: false });
+  assert.equal(spawned.length, 1);
+  assert.equal(spawned[0].helper, fs.realpathSync(helper));
+  assert.equal(spawned[0].env.TESSDATA_PREFIX, path.join(bundle, 'tessdata'));
+  assert.ok(String(spawned[0].env.LD_LIBRARY_PATH).startsWith(path.join(bundle, 'lib')));
+});
+
+test('Linux OCR falls through to system Tesseract when the bundled binary fails', async (t) => {
   const bundle = bundledTesseractFixture({ fail: true });
-  const systemDir = fs.mkdtempSync(path.join(os.tmpdir(), 'volyx-ocr-system-'));
-  fs.writeFileSync(path.join(systemDir, 'tesseract'), '#!/bin/sh\ncat >/dev/null; printf "hello linux\\n"\n', { mode: 0o755 });
-  const runner = createLocalOcr({ platform: 'linux', bundledTesseract: bundle, env: { PATH: systemDir } });
+  const systemRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'volyx-ocr-system-'));
+  const previousCwd = process.cwd();
+  t.after(() => {
+    process.chdir(previousCwd);
+    fs.rmSync(systemRoot, { recursive: true, force: true });
+  });
+  process.chdir(systemRoot);
+  fs.mkdirSync('system');
+  const systemHelper = path.join('system', 'tesseract');
+  fs.writeFileSync(systemHelper, '#!/bin/sh\ncat >/dev/null; printf "hello linux\\n"\n', { mode: 0o755 });
+  const bundledHelper = fs.realpathSync(path.join(bundle, 'tesseract'));
+  const spawned = [];
+  const runner = createLocalOcr({
+    platform: 'linux',
+    bundledTesseract: bundle,
+    env: { PATH: 'system' },
+    spawnImpl: (helper) => {
+      spawned.push(helper);
+      return fakeChild((child) => setImmediate(() => {
+        if (helper === bundledHelper) return child.emit('close', 1);
+        child.stdout.emit('data', Buffer.from('hello linux\n'));
+        child.emit('close', 0);
+      }));
+    },
+  });
   assert.deepEqual(await runner.recognize(image('screen')), { status: 'ready', text: 'hello linux', truncated: false });
+  assert.deepEqual(spawned, [bundledHelper, fs.realpathSync(systemHelper)]);
+});
+
+test('Linux OCR does not try the same explicit system Tesseract twice', async () => {
+  const bundle = bundledTesseractFixture({ fail: true });
+  const systemHelper = tesseractFixture();
+  fs.writeFileSync(systemHelper, '#!/bin/sh\necho "system failure" >&2; exit 1\n', { mode: 0o755 });
+  const spawned = [];
+  const runner = createLocalOcr({
+    platform: 'linux',
+    bundledTesseract: bundle,
+    tesseractPath: systemHelper,
+    env: { PATH: '' },
+    spawnImpl: (helper) => {
+      spawned.push(helper);
+      return fakeChild((child) => setImmediate(() => child.emit('close', 1)));
+    },
+  });
+  assert.deepEqual(await runner.recognize(image('screen')), { status: 'failed', reason: 'helper_exit' });
+  assert.deepEqual(spawned, [fs.realpathSync(systemHelper), fs.realpathSync(path.join(bundle, 'tesseract'))]);
 });
 
 test('Linux OCR without Tesseract reports it missing without decoding or spawning', async () => {

@@ -81,11 +81,10 @@ function validateVisionHelper(helperPath, platform = process.platform) {
   }
 }
 
-// Linux local OCR uses the system Tesseract binary when one is installed,
-// instead of a bundled helper: there is no Apple Vision equivalent on Linux,
-// and shipping a whole OCR engine inside the AppImage is a separate step.
-// The binary is found by an explicit override, VOLYX_LENS_TESSERACT_BIN, the
-// directories on PATH, then the usual install locations. No shell is involved.
+// Linux local OCR prefers the bundled Tesseract, then falls back to a system
+// binary. An explicit override wins ahead of both. System candidates are found
+// through VOLYX_LENS_TESSERACT_BIN, PATH, then the usual install locations. No
+// shell is involved.
 const TESSERACT_CANDIDATE_PATHS = Object.freeze([
   '/usr/bin/tesseract',
   '/usr/local/bin/tesseract',
@@ -297,13 +296,38 @@ function createLocalOcr({
     }
     if (platform === 'linux') {
       const candidates = [];
+      const helperIndexes = new Map();
+      const addCandidate = (config) => {
+        if (!config.helper) {
+          candidates.push(config);
+          return;
+        }
+        const existingIndex = helperIndexes.get(config.helper);
+        if (existingIndex === undefined) {
+          helperIndexes.set(config.helper, candidates.length);
+          candidates.push(config);
+          return;
+        }
+        // The same realpath can be reached through an explicit override and the
+        // bundled candidate. Keep the first candidate's priority, but retain any
+        // bundle-specific environment instead of silently dropping it.
+        const existing = candidates[existingIndex];
+        const ready = existing.ready || config.ready;
+        candidates[existingIndex] = {
+          ...existing,
+          ready,
+          engine: ready ? existing.engine || config.engine : null,
+          reason: ready ? null : existing.reason || config.reason,
+          extraEnv: { ...existing.extraEnv, ...config.extraEnv },
+        };
+      };
       // An explicit override wins, then the bundled engine, then the system
-      // one. Each candidate is tried in order when recognising, so a bundled
-      // binary that cannot start on a given machine falls through to a
+      // one. Each distinct candidate is tried in order when recognising, so a
+      // bundled binary that cannot start on a given machine falls through to a
       // system Tesseract instead of failing the capture outright.
       if (tesseractPath) {
         const config = validateTesseractHelper(tesseractPath, platform);
-        candidates.push({ ready: config.ready, engine: config.ready ? 'tesseract' : null, reason: config.ready ? null : config.reason, helper: config.helper || null, extraEnv: {} });
+        addCandidate({ ready: config.ready, engine: config.ready ? 'tesseract' : null, reason: config.ready ? null : config.reason, helper: config.helper || null, extraEnv: {} });
       }
       const bundled = bundledTesseract === null
         ? { ready: false, reason: 'tesseract_missing' }
@@ -313,11 +337,9 @@ function createLocalOcr({
             : resolveBundledTesseractHelper({ app, resourcesPath, projectDir }),
           platform,
         );
-      candidates.push({ ready: bundled.ready, engine: bundled.ready ? 'tesseract' : null, reason: bundled.ready ? null : bundled.reason, helper: bundled.helper || null, extraEnv: bundled.extraEnv || {} });
+      addCandidate({ ready: bundled.ready, engine: bundled.ready ? 'tesseract' : null, reason: bundled.ready ? null : bundled.reason, helper: bundled.helper || null, extraEnv: bundled.extraEnv || {} });
       const system = validateTesseractHelper(resolvedTesseract, platform);
-      if (!resolvedTesseract || resolvedTesseract !== bundled.helper) {
-        candidates.push({ ready: system.ready, engine: system.ready ? 'tesseract' : null, reason: system.ready ? null : system.reason, helper: system.helper || null, extraEnv: {} });
-      }
+      addCandidate({ ready: system.ready, engine: system.ready ? 'tesseract' : null, reason: system.ready ? null : system.reason, helper: system.helper || null, extraEnv: {} });
       return candidates;
     }
     return [{ ready: false, engine: null, reason: 'unsupported_platform', helper: null, extraEnv: {} }];

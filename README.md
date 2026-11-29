@@ -194,7 +194,7 @@ Notes:
 
 - Meeting audio on Windows is captured through the OS system-audio loopback (no permission beyond the microphone grant). It is implemented and exercised in CI but has not yet been validated on a wide range of real Windows machines and audio setups.
 - Meeting audio on Linux requires `pactl` and `parec` (provided by `pulseaudio-utils`, or PipeWire's PulseAudio compatibility) and an active default audio sink. Linux is experimental; the Them channel fails gracefully with a status message when the tools or a monitor source are unavailable.
-- Local OCR on Linux uses the Tesseract engine bundled in the AppImage (English only, `eng.traineddata`). If the bundled binary cannot start on a given machine, the app falls back to a system Tesseract when one is installed (`sudo apt install tesseract-ocr` on Debian/Ubuntu, or set `VOLYX_LENS_TESSERACT_BIN` to its path); with neither, Task Context ranking falls back to recency/pinned.
+- Local OCR on Linux uses the Tesseract engine bundled in the AppImage (English only, `eng.traineddata`), together with its non-base shared libraries and package license notices. Normal glibc/core loader libraries still come from the target system. If the bundled binary cannot start on a given machine, the app falls back to a system Tesseract when one is installed (`sudo apt install tesseract-ocr` on Debian/Ubuntu, or set `VOLYX_LENS_TESSERACT_BIN` to its path); with neither, Task Context ranking falls back to recency/pinned.
 - Capture exclusion only exists where the operating system provides it: macOS (`NSWindowSharingNone`) and Windows 10 2004 or later (`WDA_EXCLUDEFROMCAPTURE`). Older Windows builds capture the window as black rather than removing it. Linux has no capture-exclusion API, so the overlay can appear in screen shares there. ScreenCaptureKit-based recorders and a physical camera can still capture the window on any platform.
 
 ## What it can do
@@ -471,7 +471,8 @@ Requirements:
 - Rust stable and CMake 3.20+ for the local GGUF speech worker
 - A C++ toolchain: Xcode Command Line Tools on macOS, Visual Studio C++ build tools on Windows, or `build-essential` on Linux
 - Linux only (for the Them channel at runtime): `pactl` and `parec` from `pulseaudio-utils` (or PipeWire's PulseAudio compatibility) and an active default audio sink
-- Linux only (optional, for local OCR at runtime): no install needed — the AppImage bundles Tesseract (English); a system `tesseract` is used only as a fallback, or set `VOLYX_LENS_TESSERACT_BIN` to point at one
+- Linux only (for local OCR at runtime): no install needed — the AppImage bundles Tesseract (English); a system `tesseract` is used only as a fallback, or set `VOLYX_LENS_TESSERACT_BIN` to point at one
+- Debian/Ubuntu package builds: install `tesseract-ocr` and `liblept5` with their package metadata. Provisioning resolves every copied binary, library, and tessdata source with `dpkg-query -S`, copies each owning package's `/usr/share/doc/<package>/copyright` plus referenced `/usr/share/common-licenses` texts, and fails if any notice is missing
 
 ```bash
 git clone https://github.com/dk3yyyy/volyx-lens.git

@@ -89,6 +89,11 @@ jobs:
       - name: Reject dependency vulnerabilities
         if: matrix.node == 22
         run: npm audit --audit-level=low
+      - name: Install Tesseract and package license notices
+        if: matrix.node == 22
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr liblept5
       - name: Package the application
         if: matrix.node == 22
         run: npm run pack
@@ -107,6 +112,9 @@ jobs:
         run: |
           npm run test:speech-native
           npm run verify:speech-package
+      - name: Verify the bundled Tesseract runtime
+        if: matrix.node == 22
+        run: npm run verify:tesseract-package
       - name: Smoke launch packaged application
         if: matrix.node == 22
         run: |
