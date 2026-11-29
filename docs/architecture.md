@@ -160,7 +160,8 @@ Volyx Lens keeps microphone, system audio, and answer/Task Context screen captur
 
 - **Trigger:** explicit answer action (Assist, Solve) or explicit **Add Task Context** capture. Recurring slide sampling is separate; see **Slide tracking** below.
 - **macOS:** `desktopCapturer` + optional Apple Vision OCR (`volyx-lens-vision-ocr` native helper).
-- **Windows / Linux:** `desktopCapturer`; no local OCR (falls back to recency/pinned ranking).
+- **Windows:** `desktopCapturer`; no local OCR (falls back to recency/pinned ranking).
+- **Linux:** `desktopCapturer` + bundled Tesseract OCR (`native/tesseract/`, English only; falls back to a system `tesseract` if the bundle cannot start, then to recency/pinned ranking).
 - **Format:** compressed JPEG/PNG data URL, SHA-256 deduplicated, bounded in-memory store (max 39 images per request, including the current screen).
 - **Transport:** captured in the main process through `desktopCapturer`; the `ask` payload carries only mode, text, and confirmation flags. Main attaches the selected images after the user asks.
 
