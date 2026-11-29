@@ -97,3 +97,13 @@ test('no module requires a package that package.json does not declare', () => {
   walk(root_dir);
   assert.deepEqual(offenders.sort(), [], `undeclared requires:\n${offenders.join('\n')}`);
 });
+
+test('node_modules is ignored and not tracked in git', () => {
+  const gitignore = fs.readFileSync(path.join(root_dir, '.gitignore'), 'utf8');
+  assert.match(gitignore, /^node_modules\/?$/m, '.gitignore must ignore node_modules');
+  if (!fs.existsSync(path.join(root_dir, '.git'))) return;
+  const { spawnSync } = require('node:child_process');
+  const tracked = spawnSync('git', ['ls-files', '--', 'node_modules'], { cwd: root_dir, encoding: 'utf8' });
+  assert.equal(tracked.status, 0, tracked.stderr || 'git ls-files failed');
+  assert.equal(tracked.stdout.trim(), '', 'node_modules must not be tracked in git');
+});

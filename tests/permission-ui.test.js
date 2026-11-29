@@ -123,6 +123,7 @@ test('development permission mismatch does not offer an ineffective relaunch', (
 test('application declares only permissions it actually requests', () => {
   assert.equal(pkg.build.mac.extendInfo.NSCameraUsageDescription, undefined);
   assert.match(pkg.build.mac.extendInfo.NSMicrophoneUsageDescription, /microphone/i);
+  assert.match(pkg.build.mac.extendInfo.NSScreenCaptureUsageDescription, /screen/i);
   assert.doesNotMatch(html, /camera permission/i);
 });
 

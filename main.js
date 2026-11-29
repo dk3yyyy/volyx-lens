@@ -96,7 +96,7 @@ const {
   MAX_MEMORY_CONTEXT_CHARS,
   buildMemorySearchQuery,
 } = require('./src/inspectable-memory');
-const { contextMenuTemplate } = require('./src/context-menu');
+const { contextMenuTemplate, macApplicationMenuTemplate } = require('./src/context-menu');
 const { buildBackupPlan, readBackupFolder, MAX_BACKUP_FILES, MAX_BACKUP_FILE_BYTES } = require('./src/meeting-backup');
 const { buildPreviousMeetingsBlock, PREVIOUS_MEETINGS_NOTE } = require('./src/meeting-memory');
 const { createMeetingRecovery, countUnsavedTurns } = require('./src/meeting-recovery');
@@ -4991,6 +4991,7 @@ app.whenReady().then(() => {
   if (process.platform === 'darwin') {
     if (app.dock) app.dock.hide();
     app.setActivationPolicy('accessory');
+    Menu.setApplicationMenu(Menu.buildFromTemplate(macApplicationMenuTemplate(app.name)));
   }
 
   const audioOnlyMediaRequest = (details = {}) => {

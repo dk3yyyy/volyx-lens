@@ -108,7 +108,8 @@
       "extendInfo": {
         "LSUIElement": true,
         "NSMicrophoneUsageDescription": "Volyx Lens transcribes your microphone so it can help you in conversations.",
-        "NSAudioCaptureUsageDescription": "Volyx Lens captures system audio to transcribe the other participant in a call."
+        "NSAudioCaptureUsageDescription": "Volyx Lens captures system audio to transcribe the other participant in a call.",
+        "NSScreenCaptureUsageDescription": "Volyx Lens captures your screen when you request screen context and captures system audio for call transcription."
       }
     },
     "win": {

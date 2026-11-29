@@ -48,4 +48,25 @@ function contextMenuTemplate(kind, options = {}) {
   ];
 }
 
-module.exports = { contextMenuTemplate, KINDS };
+/**
+ * Build the minimal macOS application menu needed for Cmd+X/C/V/A/Z in text
+ * fields under LSUIElement: true, omitting a Hide item so Cmd+H stays free for
+ * the global Solve shortcut.
+ */
+function macApplicationMenuTemplate(appName = 'Volyx Lens') {
+  const label = typeof appName === 'string' && appName.trim() ? appName.trim() : 'Volyx Lens';
+  return [
+    {
+      label,
+      submenu: [
+        { role: 'quit' },
+      ],
+    },
+    {
+      label: 'Edit',
+      submenu: EDITABLE_ITEMS.map((item) => ({ ...item })),
+    },
+  ];
+}
+
+module.exports = { contextMenuTemplate, macApplicationMenuTemplate, KINDS };
