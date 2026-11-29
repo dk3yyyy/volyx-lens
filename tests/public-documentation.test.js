@@ -33,9 +33,10 @@ test('local-speech documentation leads with the cross-platform GGUF worker', () 
   ]) {
     assert.ok(website.includes(sentence), `website must say: ${sentence}`);
   }
-  const onboardingCopy = renderer.replace(/<[^>]+>/g, '');
-  assert.ok(onboardingCopy.includes('Local GGUF speech works on macOS, Windows, and Linux after a model download in Settings → Listening.'), 'onboarding must name the GGUF path and setup location');
-  assert.ok(onboardingCopy.includes('No API key.'), 'onboarding must explain keyless local speech without crowding the step');
+  assert.ok(
+    renderer.includes('<p><span class="hl">Local GGUF speech</span> works on macOS, Windows, and Linux after a model download in Settings → Listening. No API key.</p>'),
+    'onboarding must name the GGUF path, setup location, and keyless local speech'
+  );
   assert.ok(rendererHtml.includes('Download a GGUF model to transcribe on macOS, Windows, or Linux without an API key.'), 'Settings must explain keyless cross-platform GGUF speech');
   assert.ok(readme.includes('use a downloaded local GGUF model'), 'README must not require a key for local GGUF speech');
   assert.equal(readme.includes('local Whisper key'), false);
