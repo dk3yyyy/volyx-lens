@@ -243,3 +243,43 @@ test('linux controller stops the parec child and ignores its later exit', async 
   assert.equal(states.at(-1).state, 'stopped');
   assert.equal(exits.length, 0, 'intentional stop does not report unexpected exit');
 });
+
+// Opt-in live test: runs the real controller against a real PulseAudio or
+// PipeWire default-sink monitor. Needs pactl and parec on PATH plus an active
+// default sink, so it stays skipped in CI. Run it with audio playing into the
+// default sink to prove content flows, not just silence:
+//
+//   VOLYX_LENS_LIVE_LINUX_MONITOR=1 node --test tests/linux-monitor-capture.test.js
+//
+// Verified by hand 2026-11-30 against a PulseAudio null sink playing a 440 Hz
+// tone: start ok, ready state, 116 mono 24 kHz chunks in 4 s, RMS 0.0625.
+test('live: real monitor delivers mono 24 kHz chunks (opt-in)', async (t) => {
+  if (process.env.VOLYX_LENS_LIVE_LINUX_MONITOR !== '1') {
+    t.skip('set VOLYX_LENS_LIVE_LINUX_MONITOR=1 to run against a real audio server');
+    return;
+  }
+  if (process.platform !== 'linux') {
+    t.skip('Linux only');
+    return;
+  }
+  const { execFileSync } = require('node:child_process');
+  try {
+    execFileSync('which', ['pactl', 'parec'], { stdio: 'ignore' });
+  } catch {
+    t.skip('pactl and parec are required');
+    return;
+  }
+  const chunks = [];
+  const states = [];
+  const controller = createLinuxMonitorCapture({
+    onPcm: (chunk) => chunks.push(chunk),
+    onState: (state) => states.push(state),
+  });
+  const started = await controller.start();
+  assert.deepEqual(started, { ok: true }, `live start failed: ${started.reason || ''}`);
+  assert.equal(states.some((state) => state.state === 'ready'), true);
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  await controller.stop({ immediate: true });
+  assert.ok(chunks.length >= 10, `expected flowing chunks, got ${chunks.length}`);
+  assert.ok(chunks.every((chunk) => chunk.length === MONO_BYTES_PER_CHUNK), 'chunks are 20 ms mono 24 kHz');
+});

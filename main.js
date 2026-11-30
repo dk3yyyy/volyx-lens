@@ -227,7 +227,10 @@ const taskContext = createTaskContext({
   scoreRelevance: scoreTextRelevance,
 });
 const localOcr = createLocalOcr({ app });
-const acousticEchoFilter = createAcousticEchoFilter({ sampleRate: AUDIO_SAMPLE_RATE });
+const acousticEchoFilter = createAcousticEchoFilter({
+  sampleRate: AUDIO_SAMPLE_RATE,
+  doubleTalkMode: (store.getSettings().audio || {}).doubleTalkMode,
+});
 // Cross-talk text dedupe may only remove You text while the call audio is
 // evidently reaching the mic (or the user said they use speakers). With
 // headphones a You turn that repeats the question is the user's real answer.
@@ -3042,6 +3045,7 @@ async function applyCaptureState(active) {
     micEchoCoordinator.clear();
     micEchoCoordinator.delayMs = echoInspectionDelayMs(audio);
     acousticCoupling.setMode(audio.speakerMode);
+    acousticEchoFilter.setDoubleTalkMode(audio.doubleTalkMode);
     resetEchoState();
     transcriptionDiagnostics.acousticEchoSuppressed = 0;
     transcriptionDiagnostics.lastEchoCorrelation = 0;

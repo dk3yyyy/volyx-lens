@@ -92,6 +92,10 @@ test('ldd parsing handles resolved, virtual, loader and unresolved entries', () 
   ]);
   assert.throws(() => parseLddOutput('libpng.so.1 => not found'), /not found|unresolved/i);
   assert.throws(() => parseLddOutput('not a dynamic executable'), /dynamic executable|ldd/i);
+  // A library with no dynamic dependencies reports "statically linked"
+  // (libicudata.so.74 does this); that is an empty closure, not an error.
+  assert.deepEqual(parseLddOutput('statically linked'), []);
+  assert.deepEqual(parseLddOutput('\tstatically linked\n'), []);
 });
 
 test('dependency closure recursively bundles non-base SONAMEs and never the loader or C++ runtimes as base', () => {

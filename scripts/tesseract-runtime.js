@@ -72,9 +72,15 @@ function isBaseLibrary(soname) {
 function parseLddOutput(output) {
   const text = String(output || '').trim();
   if (!text) throw new Error('ldd returned no dependency information.');
-  if (/not a dynamic executable|statically linked/i.test(text)) {
+  if (/not a dynamic executable/i.test(text)) {
     throw new Error('ldd did not report a dynamically linked ELF executable.');
   }
+  // ldd reports a library with no dynamic dependencies as "statically
+  // linked" (for example libicudata.so.74). That is a valid empty closure,
+  // not an error: the library simply needs nothing else bundled. A
+  // statically linked main binary still fails the required-library check in
+  // resolveLibraryClosure, so this cannot silently ship an empty bundle.
+  if (/statically linked/i.test(text)) return [];
   const dependencies = [];
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();

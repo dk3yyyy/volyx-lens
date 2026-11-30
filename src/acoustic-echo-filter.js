@@ -17,8 +17,15 @@ const DEFAULT_DOUBLE_TALK_CORRELATION_THRESHOLD = 0.5;
 // reverb-aware power detector in src/echo-double-talk.js once it has learned
 // the echo path, and the residual test before that. Two synthetic room models
 // rank them differently (scripts/eval-echo.js), so the default stays 'residual'
-// until recorded speaker-mode sessions decide.
+// until recorded speaker-mode sessions decide. The mode is a setting
+// (audio.doubleTalkMode) so a real room can be tried in envelope mode without
+// a rebuild.
 const DEFAULT_DOUBLE_TALK_MODE = 'residual';
+const DOUBLE_TALK_MODES = Object.freeze(['residual', 'envelope']);
+
+function normalizeDoubleTalkMode(value) {
+  return DOUBLE_TALK_MODES.includes(value) ? value : DEFAULT_DOUBLE_TALK_MODE;
+}
 
 function pcm16ToDownsampled(pcm, factor) {
   if (!Buffer.isBuffer(pcm) || pcm.length < 2) return new Float32Array(0);
@@ -221,7 +228,7 @@ class AcousticEchoFilter {
     this.localShareThreshold = localShareThreshold;
     this.silenceFloorRms = silenceFloorRms;
     this.doubleTalkCorrelationThreshold = doubleTalkCorrelationThreshold;
-    this.doubleTalkMode = doubleTalkMode === 'envelope' ? 'envelope' : 'residual';
+    this.doubleTalkMode = normalizeDoubleTalkMode(doubleTalkMode);
     this.envelope = createEnvelopeDoubleTalkDetector({
       frameSamples: this.frameSamples,
       floorRms: silenceFloorRms,
@@ -234,6 +241,16 @@ class AcousticEchoFilter {
   reset() {
     this.reference = new Float32Array(0);
     this.envelope.reset();
+  }
+
+  // Switch the double-talk detector at runtime. The learned echo path belongs
+  // to the old detector, so it is forgotten rather than carried over.
+  setDoubleTalkMode(mode) {
+    const next = normalizeDoubleTalkMode(mode);
+    if (next === this.doubleTalkMode) return this.doubleTalkMode;
+    this.doubleTalkMode = next;
+    this.envelope.reset();
+    return this.doubleTalkMode;
   }
 
   observeSystem(pcm) {
@@ -319,6 +336,8 @@ module.exports = {
   DEFAULT_LOCAL_SHARE_THRESHOLD,
   DEFAULT_DOUBLE_TALK_CORRELATION_THRESHOLD,
   DEFAULT_DOUBLE_TALK_MODE,
+  DOUBLE_TALK_MODES,
+  normalizeDoubleTalkMode,
   pcm16ToDownsampled,
   bestNormalizedCorrelation,
   fitEchoGain,

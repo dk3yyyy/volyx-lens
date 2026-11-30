@@ -3958,6 +3958,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     $('#stt-speech-backend').value = transcription.speechBackend || 'auto';
     $('#stt-faster-live').checked = transcription.streamPreset === 'fast';
     $('#stt-speaker-mode').value = (settings.audio || {}).speakerMode || 'auto';
+    $('#stt-double-talk-mode').value = (settings.audio || {}).doubleTalkMode === 'envelope' ? 'envelope' : 'residual';
     const offlineWhisper = settings.offlineWhisper || { available: true };
     const localSpeech = settings.localSpeech || { available: offlineWhisper.available !== false };
     const offlineToggle = $('#stt-offline-enabled');
@@ -4268,6 +4269,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       costWarningMinutes: Math.max(5, Math.min(240, Number($('#audio-cost-warning').value) || 30)),
       maxSessionMinutes: Math.max(10, Math.min(480, Number($('#audio-session-limit').value) || 60)),
       speakerMode: $('#stt-speaker-mode').value,
+      doubleTalkMode: $('#stt-double-talk-mode').value,
     };
     stashCurrentModels();
     stashCurrentEndpoints();
