@@ -139,6 +139,20 @@ test('default mode is the waveform residual test', () => {
   assert.equal(createAcousticEchoFilter({ doubleTalkMode: 'envelope' }).doubleTalkMode, 'envelope');
 });
 
+test('setDoubleTalkMode switches detector and forgets the learned echo path', () => {
+  const remote = makeSpeech(SAMPLE_RATE * 3, 0);
+  const filter = createAcousticEchoFilter({ doubleTalkMode: 'envelope' });
+  runFilter(filter, remote, speakerEcho(remote));
+  assert.ok(filter.envelope.trusted, 'envelope should have learned the echo path');
+  assert.equal(filter.setDoubleTalkMode('residual'), 'residual');
+  assert.equal(filter.doubleTalkMode, 'residual');
+  assert.equal(filter.envelope.trusted, false, 'switching mode must not carry the learned path over');
+  assert.equal(filter.envelope.pathGain, null);
+  assert.equal(filter.setDoubleTalkMode('envelope'), 'envelope');
+  assert.equal(filter.setDoubleTalkMode('nonsense'), 'residual', 'invalid values fall back to the default');
+  assert.equal(filter.setDoubleTalkMode('residual'), 'residual');
+});
+
 test('reverberant echo with no talker gets fewer false double-talk labels in envelope mode', () => {
   const remote = makeSpeech(SAMPLE_RATE * 8, 0);
   const echo = speakerEcho(remote, { reflections: [[12, 0.6], [31, 0.45], [57, 0.3], [94, 0.2], [140, 0.12]] });

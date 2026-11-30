@@ -484,6 +484,13 @@
           </select>
           <span class="s-hint">With speakers, the other side can leak into your microphone; echoed text is removed. With headphones nothing is removed. Auto decides from the audio.</span>
         </div>
+        <div class="s-field"><label for="stt-double-talk-mode">Double-talk detection</label>
+          <select id="stt-double-talk-mode">
+            <option value="residual">Waveform residual (default)</option>
+            <option value="envelope">Envelope (experimental)</option>
+          </select>
+          <span class="s-hint">How the echo filter tells your voice apart from speaker playback when both talk at once. Envelope is experimental: synthetic rooms rank it and the default differently, so try it in a real room and compare.</span>
+        </div>
         <div class="s-field"><label for="stt-faster-live">Faster live text</label>
           <input id="stt-faster-live" type="checkbox" />
           <span class="s-hint">Local streaming only. Shorter windows cut latency at the cost of more compute; falls back to the model's default window if the model rejects the setting.</span>

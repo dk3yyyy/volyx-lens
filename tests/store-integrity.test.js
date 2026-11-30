@@ -66,6 +66,9 @@ test('partial nested settings patches preserve omitted preferences', () => {
   assert.equal(store.setSettings({ audio: { speakerMode: 'speakers' } }).audio.speakerMode, 'speakers');
   assert.equal(store.setSettings({ audio: { speakerMode: 'headphones' } }).audio.speakerMode, 'headphones');
   assert.equal(store.setSettings({ audio: { speakerMode: 'nonsense' } }).audio.speakerMode, 'headphones', 'invalid values are dropped, not stored');
+  assert.equal(store.setSettings({ audio: { doubleTalkMode: 'envelope' } }).audio.doubleTalkMode, 'envelope');
+  assert.equal(store.setSettings({ audio: { doubleTalkMode: 'residual' } }).audio.doubleTalkMode, 'residual');
+  assert.equal(store.setSettings({ audio: { doubleTalkMode: 'nonsense' } }).audio.doubleTalkMode, 'residual', 'invalid values are dropped, not stored');
 });
 
 test('local GGUF selection defaults to legacy Whisper and survives an atomic settings reload', () => {
