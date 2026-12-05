@@ -151,13 +151,13 @@
     "js-yaml": "5.5.0"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.14.0",
-    "@deepgram/sdk": "^5.20.0",
+    "@anthropic-ai/sdk": "^1.16.0",
+    "@deepgram/sdk": "^5.21.0",
     "@google/genai": "^2.32.0",
     "electron-updater": "^6.8.11",
     "jszip": "^3.10.2",
     "mammoth": "^1.12.0",
-    "openai": "^7.65.0",
+    "openai": "^7.67.0",
     "pdfjs-dist": "^6.5.438",
     "ws": "^8.23.1"
   },
