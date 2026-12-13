@@ -188,6 +188,30 @@ test('main feeds and resets the watchdog around the capture lifecycle', () => {
   assert.match(main, /\/\/ A new session is a new silence episode[\s\S]*?themSilenceWatchdog\.reset\(\)/);
 });
 
+test('the double-talk detector mode is a setting, not a code-only switch', () => {
+  // The envelope detector is experimental and synthetic rooms rank it and the
+  // residual test differently, so the choice has to be tryable in a real room
+  // without a rebuild. The default stays the residual test.
+  assert.match(main, /createAcousticEchoFilter\(\{[\s\S]*?doubleTalkMode: \(store\.getSettings\(\)\.audio \|\| \{\}\)\.doubleTalkMode/);
+  assert.match(main, /acousticEchoFilter\.setDoubleTalkMode\(audio\.doubleTalkMode\)/);
+  assert.match(renderer, /\$\('#stt-double-talk-mode'\)\.value = \(settings\.audio \|\| \{\}\)\.doubleTalkMode === 'envelope' \? 'envelope' : 'residual'/);
+  assert.match(renderer, /doubleTalkMode: \$\('#stt-double-talk-mode'\)\.value/);
+  assert.match(html, /<select id="stt-double-talk-mode">/);
+  assert.match(html, /<option value="envelope">Envelope \(experimental\)<\/option>/);
+});
+
+test('the Windows display-media handler rejects untrusted, gesture-less and partial requests', () => {
+  // The loopback source is only handed out to the exact top-level app
+  // renderer, in the same display, with a fresh user gesture and both video
+  // and audio requested. Anything else gets an empty result, so a stray or
+  // scripted request cannot open loopback capture.
+  assert.match(main, /setDisplayMediaRequestHandler\(\(request, callback\) => \{/);
+  assert.match(main, /request\.userGesture !== true \|\| request\.videoRequested !== true \|\| request\.audioRequested !== true/);
+  assert.match(main, /isTrustedRenderer\(win\.webContents, request\.frame\)/);
+  assert.match(main, /isTrustedFileOrigin\(request\.securityOrigin\)/);
+  assert.match(main, /finish\(\{ video: source, audio: 'loopback' \}\)/);
+});
+
 test('Windows loopback requests restrictOwnAudio; other platforms keep plain audio', () => {
   const windows = captureGuards.displayMediaConstraints('win32');
   assert.deepEqual(windows, { video: true, audio: { restrictOwnAudio: true } });
