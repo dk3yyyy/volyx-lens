@@ -479,6 +479,8 @@ section[id], main[id] { scroll-margin-top: 80px; }
 .hero-install-row { display: flex; align-items: stretch; min-height: 40px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--glass); box-shadow: inset 0 1px 0 var(--glass-line), 0 8px 20px -16px rgba(22,32,18,.35); -webkit-backdrop-filter: blur(18px) saturate(120%); backdrop-filter: blur(18px) saturate(120%); overflow: hidden; }
 .hero-install-help { margin-top: 7px; color: var(--muted); font: 400 10px/1.5 var(--mono); }
 .hero-install-help a { color: var(--ink); text-underline-offset: 2px; }
+.hero-install-help code { white-space: nowrap; }
+.hero-install-help .no-break { white-space: nowrap; }
 .hero-install-row code { flex: 1; min-width: 0; display: flex; align-items: center; padding: 0 10px; overflow-x: auto; white-space: nowrap; color: var(--ink); font: 500 10.5px/1 var(--mono); scrollbar-width: thin; }
 .copy-command { flex: 0 0 auto; min-width: 60px; border: 0; border-left: 1px solid var(--line); border-radius: 0 12px 12px 0; color: var(--ink); background: transparent; font: 500 10px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; cursor: pointer; transition: color .16s var(--m-ease), background-color .16s var(--m-ease); }
 .copy-command:hover, .copy-command:focus-visible { color: var(--ink); background: var(--accent-soft); }
