@@ -150,7 +150,6 @@ async function detectOS() {
     if ((navigator.maxTouchPoints || 0) > 1 || /mobile/.test(ua)) return null;
     return (await macArch()) || 'mac';
   }
-  if (/android/.test(ua)) return null;
   if (/linux/.test(ua)) return /arm|aarch64/.test(ua) ? 'linux-arm64' : 'linux-x64';
   return null;
 }

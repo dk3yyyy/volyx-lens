@@ -180,6 +180,12 @@ test('download OS detection maps desktop platforms, architecture and ignores mob
   assert.equal(await intel(), 'mac-x64');
 });
 
+test('the inline --dry-run hint never splits across lines', () => {
+  assert.match(css, /\.hero-install-help code \{ white-space: nowrap; \}/);
+  assert.match(css, /\.hero-install-help \.no-break \{ white-space: nowrap; \}/);
+  assert.match(html, /<span class="no-break">supports <code>--dry-run<\/code><\/span>/);
+});
+
 test('theme follows the OS until a choice is stored, with a no-JS fallback', () => {
   assert.match(theme, /prefers-color-scheme: dark/);
   assert.match(script, /prefers-color-scheme: dark/);
