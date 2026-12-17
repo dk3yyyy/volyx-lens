@@ -4,6 +4,7 @@
   const { renderNotesHtml } = window.volyxLensNotesMarkup;
   const { formatLastChecked } = window.volyxLensRelativeTime;
   const captureGuards = window.volyxLensCaptureGuards;
+  const transcriptSearch = window.volyxLensTranscriptSearch;
   const volyxLens = window.volyxLens; // exposed by preload
   const $ = (s) => document.querySelector(s);
 
@@ -52,6 +53,8 @@
   let transcriptGaps = [];
   let suppressedTranscript = [];
   const openSuppressedTranscript = new Set();
+  let transcriptSearchQuery = '';
+  let transcriptSearchIndex = 0;
   const partialTranscript = { you: null, them: null };
   let listeningActive = false;
   let meetingDetectedSince = null;
@@ -2199,10 +2202,11 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     return marker;
   }
 
-  function renderTranscriptWorkspace() {
-    const workspace = $('#transcript-workspace');
-    const list = $('#transcript-list');
-    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 28;
+  // Build the rows once so the renderer and the Enter/Shift+Enter handler agree
+  // on what a matching turn is. Search filters only the rendered list; counts,
+  // the empty placeholder, and Copy/Export/Clear still describe the whole
+  // session.
+  function buildTranscriptRows() {
     const partials = Object.values(partialTranscript).filter(Boolean).sort((a, b) => a.ts - b.ts);
     const rows = transcriptTurns.map((turn) => ({ ...turn, partial: false }));
     for (const partial of partials) {
@@ -2226,8 +2230,75 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       .map((entry) => ({ ...entry, suppressedEntry: true }));
     const orderedRows = rows.concat(transcriptGaps.map((gap) => ({ ...gap, gap: true })), standaloneSuppressed)
       .sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
-    const visibleRows = orderedRows.slice(-200);
-    const hideWorkspace = !listeningActive && visibleRows.length === 0;
+    const allVisibleRows = orderedRows.slice(-200);
+    const query = transcriptSearch.normalizeQuery(transcriptSearchQuery);
+    const searching = query !== '';
+    const visibleRows = searching
+      ? allVisibleRows.filter((row) => !row.gap && !row.suppressedEntry && transcriptSearch.textMatches(appendTranscriptDisplayText(row.text, row.pendingText), query))
+      : allVisibleRows;
+    return { partials, allVisibleRows, visibleRows, query, searching };
+  }
+
+  function appendHighlightedSegments(parent, text, query, marks) {
+    for (const segment of transcriptSearch.splitHighlight(text, query)) {
+      if (!segment.text) continue;
+      if (segment.match) {
+        const mark = document.createElement('mark');
+        mark.className = 'transcript-match';
+        mark.textContent = segment.text;
+        parent.appendChild(mark);
+        marks.push(mark);
+      } else {
+        parent.appendChild(document.createTextNode(segment.text));
+      }
+    }
+  }
+
+  // The pending tail is part of the turn's searchable text, so highlight the
+  // combined string and split the nodes at the boundary where the italic
+  // pending styling starts. A match that spans the boundary becomes two marks.
+  function appendHighlightedTranscript(textEl, turn, combined, query, marks) {
+    const boundary = String(turn.text || '').length;
+    let pendingEl = null;
+    const pending = () => {
+      if (!pendingEl) {
+        pendingEl = document.createElement('span');
+        pendingEl.className = 'transcript-pending';
+        textEl.appendChild(pendingEl);
+      }
+      return pendingEl;
+    };
+    let offset = 0;
+    for (const segment of transcriptSearch.splitHighlight(combined, query)) {
+      const start = offset;
+      const end = offset + segment.text.length;
+      offset = end;
+      if (!segment.text) continue;
+      if (end <= boundary) {
+        appendHighlightedSegments(textEl, segment.text, query, marks);
+      } else if (start >= boundary) {
+        appendHighlightedSegments(pending(), segment.text, query, marks);
+      } else {
+        appendHighlightedSegments(textEl, segment.text.slice(0, boundary - start), query, marks);
+        appendHighlightedSegments(pending(), segment.text.slice(boundary - start), query, marks);
+      }
+    }
+  }
+
+  function scrollCurrentTranscriptMatch() {
+    const mark = $('#transcript-list .transcript-match.current');
+    if (mark && typeof mark.scrollIntoView === 'function') mark.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function renderTranscriptWorkspace() {
+    const workspace = $('#transcript-workspace');
+    const list = $('#transcript-list');
+    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 28;
+    const { partials, allVisibleRows, visibleRows, query, searching } = buildTranscriptRows();
+    if (searching && visibleRows.length && transcriptSearchIndex >= visibleRows.length) {
+      transcriptSearchIndex = visibleRows.length - 1;
+    }
+    const hideWorkspace = !listeningActive && allVisibleRows.length === 0;
     workspace.classList.toggle('hidden', hideWorkspace);
     if (hideWorkspace) {
       $('#session-diagnostics').classList.add('hidden');
@@ -2235,6 +2306,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       clearInterval(diagnosticsTimer); diagnosticsTimer = null;
     }
     list.replaceChildren();
+    let searchPosition = 0;
     for (const turn of visibleRows) {
       if (turn.suppressedEntry) {
         list.appendChild(createSuppressedTranscriptMarker(turn));
@@ -2249,16 +2321,26 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
         list.appendChild(row);
         continue;
       }
+      const currentSearchTurn = searching && searchPosition === transcriptSearchIndex;
+      if (searching) searchPosition += 1;
       const row = document.createElement('div');
       row.className = `transcript-turn ${turn.channel}${turn.partial ? ' partial' : ''}${turn.pendingText ? ' has-partial' : ''}`;
       // Right-click needs to name the turn it applies to.
       if (turn.id !== null && turn.id !== undefined) row.dataset.turnId = String(turn.id);
       const speaker = document.createElement('span'); speaker.className = 'transcript-speaker'; speaker.textContent = turn.channel === 'you' ? 'You' : 'Them';
-      const text = document.createElement('span'); text.className = 'transcript-text'; text.textContent = turn.text;
-      if (turn.pendingText) {
-        const combined = appendTranscriptDisplayText(turn.text, turn.pendingText);
-        const pending = document.createElement('span'); pending.className = 'transcript-pending'; pending.textContent = combined.slice(String(turn.text || '').length);
-        text.appendChild(pending);
+      const text = document.createElement('span'); text.className = 'transcript-text';
+      if (searching) {
+        const combined = turn.pendingText ? appendTranscriptDisplayText(turn.text, turn.pendingText) : turn.text;
+        const marks = [];
+        appendHighlightedTranscript(text, turn, combined, query, marks);
+        if (currentSearchTurn && marks.length) marks[0].classList.add('current');
+      } else {
+        text.textContent = turn.text;
+        if (turn.pendingText) {
+          const combined = appendTranscriptDisplayText(turn.text, turn.pendingText);
+          const pending = document.createElement('span'); pending.className = 'transcript-pending'; pending.textContent = combined.slice(String(turn.text || '').length);
+          text.appendChild(pending);
+        }
       }
       const time = document.createElement('time'); time.className = 'transcript-time'; time.dateTime = new Date(turn.pendingTs || turn.ts).toISOString(); time.textContent = turn.partial || turn.pendingText ? 'Listening…' : transcriptTime(turn.ts);
       row.append(speaker, text, time);
@@ -2278,9 +2360,19 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     }
     const total = transcriptTurns.length;
     $('#transcript-count').textContent = `${total} ${total === 1 ? 'turn' : 'turns'}`;
-    $('#transcript-empty').classList.toggle('hidden', visibleRows.length > 0);
+    $('#transcript-empty').classList.toggle('hidden', allVisibleRows.length > 0);
     for (const id of ['transcript-copy', 'transcript-export', 'transcript-clear']) $(`#${id}`).disabled = total === 0;
-    if (nearBottom || partials.length) list.scrollTop = list.scrollHeight;
+    const searchCount = $('#transcript-search-count');
+    if (searching) {
+      searchCount.classList.remove('hidden');
+      searchCount.textContent = visibleRows.length ? `${Math.min(transcriptSearchIndex + 1, visibleRows.length)} / ${visibleRows.length}` : 'No matches';
+    } else {
+      searchCount.classList.add('hidden');
+      searchCount.textContent = '';
+    }
+    // While searching, the list is filtered and Enter controls scrolling. The
+    // live tail must not yank the user back to the bottom on every new turn.
+    if (!searching && (nearBottom || partials.length)) list.scrollTop = list.scrollHeight;
   }
 
   function addTranscriptTurn(event) {
@@ -2471,6 +2563,30 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
         $('#transcript-export').click();
       }
     }
+  });
+
+  const transcriptSearchInput = $('#transcript-search');
+  transcriptSearchInput.addEventListener('input', () => {
+    transcriptSearchQuery = transcriptSearchInput.value;
+    transcriptSearchIndex = 0;
+    renderTranscriptWorkspace();
+  });
+  transcriptSearchInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      transcriptSearchInput.value = '';
+      transcriptSearchQuery = '';
+      transcriptSearchIndex = 0;
+      renderTranscriptWorkspace();
+      return;
+    }
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    const { visibleRows, searching } = buildTranscriptRows();
+    if (!searching || visibleRows.length === 0) return;
+    transcriptSearchIndex = transcriptSearch.stepIndex(transcriptSearchIndex, visibleRows.length, event.shiftKey ? -1 : 1);
+    renderTranscriptWorkspace();
+    scrollCurrentTranscriptMatch();
   });
 
   $('#transcript-copy').addEventListener('click', async () => {
