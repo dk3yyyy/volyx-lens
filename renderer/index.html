@@ -48,6 +48,8 @@
           <div class="transcript-head">
             <div><strong>Transcript</strong><span id="transcript-count">0 turns</span><span id="meeting-indicator" class="hidden">Meeting in progress</span><span id="slide-tracking-indicator" class="hidden">Slide tracking on</span></div>
             <div class="transcript-actions">
+              <input id="transcript-search" type="search" placeholder="Find transcript…" aria-label="Find in transcript" autocomplete="off" spellcheck="false" />
+              <span id="transcript-search-count" class="hidden" aria-live="polite"></span>
               <button id="slide-tracking-toggle" class="slide-toggle" type="button" role="switch" aria-checked="false" aria-label="Track presentation slides independently of Listening" title="Track presentation slides independently of Listening"><span class="slide-toggle-track" aria-hidden="true"></span><span class="slide-toggle-label">Slides</span></button>
               <button id="transcript-copy" type="button">Copy</button>
               <select id="transcript-export-format" aria-label="Transcript export format"><option value="txt">TXT</option><option value="md">Markdown</option><option value="json">JSON</option><option value="srt">SRT</option><option value="vtt">VTT</option></select>
@@ -662,6 +664,7 @@
   <script src="notes-markup.js"></script>
   <script src="capture-guards.js"></script>
   <script src="relative-time.js"></script>
+  <script src="transcript-search.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>
