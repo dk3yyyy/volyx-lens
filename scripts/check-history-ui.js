@@ -165,6 +165,10 @@ const calls = { participant: [], discard: [], deleteMany: [], deleteOne: [], bac
 
 let deletedRecords = [];
 
+// When set, history:recap answers only when the test resolves it, so the test
+// can move the pane to another meeting while the request is still pending.
+let deferredRecap = null;
+
 function listedRecords() {
   return records.map((record) => ({
     id: record.id,
@@ -323,7 +327,12 @@ ipcMain.handle('history:undo-delete', (_event, ids) => {
   return { restored: back.length, missing: [], blocked: 0 };
 });
 ipcMain.handle('history:clean', () => ({ ok: false, code: 'no_change', message: 'not used in this harness' }));
-ipcMain.handle('history:recap', () => ({ ok: false, code: 'error', message: 'not used in this harness' }));
+ipcMain.handle('history:recap', (_event, payload) => {
+  if (deferredRecap && payload && payload.id === deferredRecap.id) {
+    return new Promise((resolve) => { deferredRecap.resolve = resolve; });
+  }
+  return { ok: false, code: 'error', message: 'not used in this harness' };
+});
 ipcMain.handle('history:export', (_event, payload) => {
   calls.export.push(payload);
   return { canceled: true };
@@ -863,6 +872,34 @@ app.whenReady().then(async () => {
   assert.equal(notesPwn.imgs, 0, 'a markup-shaped note is rendered as text, not as an image');
   assert.equal(notesPwn.scripts, 0, 'a script-shaped note is rendered as text');
   assert.match(notesPwn.text, /<img src=x onerror=alert\(1\)>/, 'the payload is visible as the text it is');
+
+  // A recap that comes back after the pane moved to another meeting must not
+  // write into the meeting that is open now, and must leave its controls usable.
+  deferredRecap = { id: 'meeting-a' };
+  await run(win, "document.querySelector('#meeting-notes-generate').click()");
+  await waitForHost(() => !!deferredRecap.resolve, 'the held recap request');
+  await run(win, "document.querySelector('#meeting-history-back').click()");
+  await waitFor(win, "document.querySelector('#meeting-history-detail').classList.contains('hidden')", 'the meeting list after Back');
+  await run(win, "document.querySelector('.history-entry[data-meeting-id=\"meeting-b\"] .history-entry-open').click()");
+  await waitFor(win, "!document.querySelector('#meeting-history-detail').classList.contains('hidden') && document.querySelector('#meeting-notes-output').classList.contains('hidden')", 'meeting B opened with no notes');
+  const staleResult = { ok: true, text: 'Stale recap for A', notes: { summary: 'Stale recap for A', keyPoints: [], decisions: [], actionItems: [], followUp: [], source: 'raw' } };
+  deferredRecap.resolve(staleResult);
+  deferredRecap = null;
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const afterStale = await run(win, `(() => {
+    const out = document.querySelector('#meeting-notes-output');
+    return {
+      hidden: out.classList.contains('hidden'),
+      text: out.textContent,
+      generateDisabled: document.querySelector('#meeting-notes-generate').disabled,
+      memoryDisabled: document.querySelector('#meeting-memory-save').disabled,
+    };
+  })()`);
+  assert.equal(afterStale.hidden, true, 'a stale recap does not reveal the notes box');
+  assert.doesNotMatch(afterStale.text, /Stale recap/);
+  assert.equal(afterStale.generateDisabled, false, 'Generate is usable again once the stale request ends');
+  assert.equal(afterStale.memoryDisabled, true, 'Save to memory stays off for a meeting without notes');
+  assert.equal(records.find((record) => record.id === 'meeting-b').notes, null, 'the open meeting did not gain the stale notes');
 
   // Editing one memory must not erase unfinished edits in another when an
   // enable/save/delete action rerenders the list.
