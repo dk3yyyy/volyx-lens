@@ -330,3 +330,60 @@ test('a sidecar whose child exited is replaced on the next request', async () =>
     resetSidecar();
   }
 });
+
+test('cancelling while the persistent server is starting rejects as offline_cancelled', async () => {
+  cancelOfflineTranscriptions();
+  const item = await fixture();
+  let enteredStart;
+  const starting = new Promise((resolve) => { enteredStart = resolve; });
+  let stopped = 0;
+  try {
+    const serverEnv = { ...item.env, VOLYX_LENS_WHISPER_SERVER: item.executable };
+    const fakeSession = {
+      running: false,
+      async start() {
+        enteredStart();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      },
+      async stop() { stopped += 1; },
+      async transcribe() { return 'x'; },
+    };
+    const pending = transcribeOffline(Buffer.from('RIFF-test'), { env: serverEnv, sessionFactory: () => fakeSession });
+    await starting;
+    cancelOfflineTranscriptions();
+    await assert.rejects(pending, (error) => error.code === 'offline_cancelled');
+    assert.ok(stopped >= 1, 'the session is stopped after the cancel');
+  } finally { await fs.promises.rm(item.dir, { recursive: true, force: true }); }
+});
+
+test('cancelling while the previous server session stops rejects before a new session is built', async () => {
+  cancelOfflineTranscriptions();
+  const item = await fixture();
+  try {
+    const serverEnv = { ...item.env, VOLYX_LENS_WHISPER_SERVER: item.executable };
+    let releaseStops;
+    let enteredStop;
+    const stopping = new Promise((resolve) => { enteredStop = resolve; });
+    const stopGate = new Promise((resolve) => { releaseStops = resolve; });
+    let stops = 0;
+    const oldSession = {
+      running: true,
+      async start() {},
+      async stop() { stops += 1; enteredStop(); await stopGate; },
+      async transcribe() { return 'primed'; },
+    };
+    await transcribeOffline(Buffer.from('RIFF-test'), { env: serverEnv, sessionFactory: () => oldSession });
+    oldSession.running = false;
+    let factoryCalls = 0;
+    const pending = transcribeOffline(Buffer.from('RIFF-test'), {
+      env: serverEnv,
+      sessionFactory: () => { factoryCalls += 1; return oldSession; },
+    });
+    await stopping;
+    cancelOfflineTranscriptions();
+    releaseStops();
+    await assert.rejects(pending, (error) => error.code === 'offline_cancelled');
+    assert.equal(factoryCalls, 0, 'no replacement session is created after the cancel');
+    assert.ok(stops >= 1, 'the old session was stopped');
+  } finally { await fs.promises.rm(item.dir, { recursive: true, force: true }); }
+});
