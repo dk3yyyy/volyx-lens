@@ -118,6 +118,7 @@ class WhisperServerSession {
     this.onState = onState;
     this.child = null;
     this.state = 'idle'; // idle | starting | ready | stopped
+    this.startToken = 0;
   }
 
   get running() {
@@ -136,45 +137,78 @@ class WhisperServerSession {
   async start() {
     if (this.state === 'starting' || this.state === 'ready') return;
     if (this.child) { await this.stop(); }
-    if (!this.port) this.port = await this.findPort();
+    const token = ++this.startToken;
+    const cancelled = () => {
+      const error = new Error('Whisper server was stopped before it became ready.');
+      error.code = 'whisper_session_stopped';
+      return error;
+    };
+    if (!this.port) {
+      const port = await this.findPort();
+      if (token !== this.startToken) throw cancelled();
+      this.port = port;
+    }
+    if (token !== this.startToken) throw cancelled();
 
     const args = ['-m', this.modelPath, '--host', this.host, '--port', String(this.port)];
     if (Number.isInteger(this.threads) && this.threads > 0) args.push('-t', String(this.threads));
 
     this._setState('starting');
     const child = this.spawnImpl(this.executable, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    if (token !== this.startToken) {
+      // stop() ran while the child was being created; do not adopt it.
+      try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      throw cancelled();
+    }
     this.child = child;
     let stderrTail = '';
+    let spawnError = null;
     child.stderr.on('data', (chunk) => { stderrTail = (stderrTail + chunk.toString()).slice(-MAX_STDERR_TAIL); });
+    // A failed spawn emits 'error' on the child; without a listener it would be
+    // an uncaught exception.
+    child.once('error', (error) => { spawnError = error; });
     // If the process dies while we are ready (crash), fail fast instead of
     // serving transcript errors into the session.
-    child.once('close', () => { if (this.state === 'ready') this._setState('stopped'); });
+    child.once('close', () => { if (this.state === 'ready' && this.child === child) this._setState('stopped'); });
 
     const exited = new Promise((resolve) => child.once('close', (code) => resolve(code)));
     let exitCode = null;
     const deadline = Date.now() + STARTUP_TIMEOUT_MS;
     while (Date.now() < deadline) {
+      if (token !== this.startToken) throw cancelled();
+      if (spawnError) break;
       const raced = await Promise.race([
         exited.then((code) => ({ type: 'exit', code })),
         this.wait(HEALTH_POLL_MS).then(() => ({ type: 'poll' })),
       ]);
+      if (token !== this.startToken) throw cancelled();
+      if (spawnError) break;
       if (raced.type === 'exit') { exitCode = raced.code; break; }
+      let res = null;
       try {
-        const res = await this.fetchImpl(this._endpoint('/'));
-        if (res && res.ok !== false) { this._setState('ready'); return; }
+        res = await this.fetchImpl(this._endpoint('/'));
       } catch { /* not up yet */ }
+      if (token !== this.startToken) throw cancelled();
+      if (res && res.ok !== false) { this._setState('ready'); return; }
     }
-    this._setState('stopped');
-    this.child = null;
+    if (token !== this.startToken) throw cancelled();
+    if (this.child === child) {
+      this._setState('stopped');
+      this.child = null;
+    }
     // A process that is still alive after the startup deadline would otherwise
     // be orphaned with the model loaded; reap it instead of leaking it.
-    if (exitCode === null) { try { child.kill('SIGKILL'); } catch { /* already gone */ } }
+    if (exitCode === null && !spawnError) { try { child.kill('SIGKILL'); } catch { /* already gone */ } }
     const tail = stderrTail.trim().slice(-400);
-    throw new Error(
-      `Whisper server did not become ready within ${STARTUP_TIMEOUT_MS / 1000}s` +
-      (exitCode !== null ? ` (process exited with code ${exitCode})` : '') +
-      (tail ? `: ${tail}` : '.')
-    );
+    const error = spawnError
+      ? new Error(`Whisper server could not be started: ${spawnError.message}`)
+      : new Error(
+        `Whisper server did not become ready within ${STARTUP_TIMEOUT_MS / 1000}s` +
+        (exitCode !== null ? ` (process exited with code ${exitCode})` : '') +
+        (tail ? `: ${tail}` : '.')
+      );
+    if (spawnError) error.code = 'whisper_spawn_failed';
+    throw error;
   }
 
   /**
@@ -221,6 +255,9 @@ class WhisperServerSession {
 
   /** Stop the server: SIGTERM, escalate to SIGKILL after the grace period. Idempotent. */
   async stop() {
+    // Invalidate an in-flight start(): after this point it must not spawn a
+    // child, report ready, or adopt one.
+    this.startToken += 1;
     const child = this.child;
     this.child = null;
     if (this.state === 'starting' || this.state === 'ready') this._setState('stopped');

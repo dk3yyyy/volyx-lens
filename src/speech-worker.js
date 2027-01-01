@@ -459,8 +459,10 @@ function createSpeechWorker({
             : `Speech worker command timed out: ${command}`,
         ));
         if (generation === workerGeneration && child === activeChild && !processDied) {
-          if (killOnTimeout && !activeChild.killed) activeChild.kill('SIGKILL');
-          stop().catch(() => {});
+          if (killOnTimeout) {
+            if (!activeChild.killed) activeChild.kill('SIGKILL');
+            stop().catch(() => {});
+          }
         }
       }, timeoutMs);
       pending.set(id, { resolve, reject, timer });
@@ -556,7 +558,11 @@ function createSpeechWorker({
   async function loadVad() {
     if (vadLoaded) return { loaded: true, cached: true };
     if (!isSpeechDetectorInstalled()) throw workerError('speech_vad_not_installed', 'Download the Silero speech detector before using neural VAD.');
+    const epochAtStart = stopEpoch;
     if (!await verifySpeechDetector()) throw workerError('speech_vad_integrity_mismatch', 'The Silero speech detector failed its SHA-256 integrity check.');
+    // Verification can take seconds; a stop during it must not spawn a worker
+    // after the user already stopped.
+    if (epochAtStart !== stopEpoch) throw workerError('speech_worker_stopped', 'Speech worker was stopped before the speech detector could load.');
     const result = await request('vad-load', { path: speechDetectorPaths().model }, modelOperationTimeoutMs);
     if (result.loaded !== true) throw workerError('speech_vad_load_failed', 'Speech detector load did not complete.');
     vadLoaded = true;
@@ -721,9 +727,13 @@ function createSpeechWorker({
       throw workerError('speech_model_not_installed', `Download ${model.name} before using it offline.`);
     }
     const terms = sanitizeVocabulary(vocabulary);
+    const epochAtStart = stopEpoch;
     if (!await verifyModel(model.id)) {
       throw workerError('speech_model_integrity_mismatch', `The downloaded ${model.name} failed its SHA-256 integrity check. Download it again before use.`);
     }
+    // Verification can take seconds; a stop during it must not spawn a worker
+    // after the user already stopped.
+    if (epochAtStart !== stopEpoch) throw workerError('speech_worker_stopped', 'Speech worker was stopped before the stream could start.');
     clearIdleTimer();
     const preferredBackend = normalizeBackend(backend);
     if (loadedModelId && !backendPreferenceSatisfied(preferredBackend)) {

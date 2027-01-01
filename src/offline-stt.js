@@ -162,10 +162,28 @@ function cancelOfflineTranscriptions() {
 async function transcribeViaServer(wav, { config, language, prompt, sessionFactory }) {
   if (!whisperSession || !whisperSession.running) {
     if (whisperSession) await whisperSession.stop().catch(() => {});
-    whisperSession = sessionFactory
+    const session = sessionFactory
       ? sessionFactory(config)
       : new WhisperServerSession({ executable: config.executable, modelPath: config.model });
-    await whisperSession.start();
+    whisperSession = session;
+    const generation = cancellationGeneration;
+    try {
+      await session.start();
+    } catch (error) {
+      if (whisperSession === session) whisperSession = null;
+      if (generation !== cancellationGeneration) {
+        throw offlineError('Offline transcription was cancelled.', 'offline_cancelled');
+      }
+      throw error;
+    }
+    // A cancel that landed while the server was starting stops this session in
+    // place; transcribing on it would fail on a lost session instead of
+    // reporting the cancellation.
+    if (generation !== cancellationGeneration || whisperSession !== session || !session.running) {
+      session.stop().catch(() => {});
+      if (whisperSession === session) whisperSession = null;
+      throw offlineError('Offline transcription was cancelled.', 'offline_cancelled');
+    }
   }
   return whisperSession.transcribe(wav, { language, prompt });
 }

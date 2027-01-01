@@ -12,6 +12,7 @@ const { pcmToWav } = require('../src/wav');
 
 const workerPath = require.resolve('../src/speech-worker');
 let modelVerification = async () => true;
+let detectorVerification = async () => true;
 let diarizerVerification = async () => true;
 let diarizerInstalled = true;
 
@@ -35,7 +36,7 @@ function loadSpeechWorkerModule() {
         verifyModel: (...args) => modelVerification(...args),
         speechDetectorPaths: () => ({ model: '/tmp/silero-vad.gguf' }),
         isSpeechDetectorInstalled: () => true,
-        verifySpeechDetector: async () => true,
+        verifySpeechDetector: (...args) => detectorVerification(...args),
         speechDiarizerInfo: () => ({
           id: 'fake-diarizer',
           maxSpeakers: 4,
@@ -864,6 +865,52 @@ test('a diarization timeout is not reported as a worker crash while the process 
   assert.equal(children[0].killed, false, 'a live process is drained, not labelled a crash');
   children[0].exit();
   await worker.stop();
+});
+
+test('a diarization timeout leaves the shared worker alive for other work', async () => {
+  const { worker, children } = fixture({ modelOperationTimeoutMs: 50, diarizationTimeoutSlackMs: 10, hangDiarizeRun: true });
+  const hardware = worker.hardwareInfo();
+  await assert.rejects(worker.runDiarizer({
+    wav: pcmToWav(Buffer.alloc(2400), 24_000, 1),
+  }), { code: 'speech_diarizer_timeout' });
+  const info = await hardware;
+  assert.equal(info.devices.length, 1, 'an unrelated command still completes');
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(children[0].killed, false, 'the worker is not killed after the stop timer');
+  assert.equal(children.length, 1, 'no replacement worker spawns');
+  children[0].exit();
+  await worker.stop();
+});
+
+test('a stop during stream model verification does not spawn a worker', async () => {
+  let release;
+  modelVerification = () => new Promise((resolve) => { release = resolve; });
+  try {
+    const { worker, children } = fixture();
+    const starting = worker.streamStart({ modelId: 'fake-stream', channel: 'you' });
+    await worker.stop();
+    release(true);
+    await assert.rejects(starting, { code: 'speech_worker_stopped' });
+    assert.equal(children.length, 0, 'no worker spawns after the stop');
+  } finally {
+    modelVerification = async () => true;
+  }
+});
+
+test('a stop during VAD verification does not spawn a worker', async () => {
+  let release;
+  detectorVerification = () => new Promise((resolve) => { release = resolve; });
+  try {
+    const { worker, children } = fixture();
+    const loading = worker.loadVad();
+    await worker.stop();
+    release(true);
+    await assert.rejects(loading, { code: 'speech_worker_stopped' });
+    assert.equal(children.length, 0, 'no worker spawns after the stop');
+    assert.equal(worker.vadLoaded, false);
+  } finally {
+    detectorVerification = async () => true;
+  }
 });
 
 test('rejects audio payloads above the recorder bound before encoding them', async () => {

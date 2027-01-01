@@ -191,3 +191,54 @@ test('stop returns promptly when the child ignores SIGTERM and only dies on SIGK
   // ceiling only guards against a true hang. Production timeouts in src/ untouched.
   assert.ok(Date.now() - t0 < 30000, 'stop() must resolve even when the close never fires');
 });
+
+test('stop during port lookup rejects start and spawns nothing', async () => {
+  let releasePort;
+  let spawns = 0;
+  const session = new WhisperServerSession(sessionOptions({
+    port: null,
+    findPort: () => new Promise((resolve) => { releasePort = resolve; }),
+    spawnImpl: () => { spawns += 1; return fakeChild(); },
+  }));
+  const starting = session.start();
+  await session.stop();
+  releasePort(9999);
+  await assert.rejects(starting, (error) => error.code === 'whisper_session_stopped');
+  assert.equal(spawns, 0, 'no child is spawned after the stop');
+  assert.equal(session.state, 'idle');
+});
+
+test('stop while the health check is in flight rejects start instead of reporting ready', async () => {
+  let resolveHealth = null;
+  let spawns = 0;
+  const session = new WhisperServerSession(sessionOptions({
+    spawnImpl: () => { spawns += 1; return fakeChild(); },
+    fetchImpl: () => new Promise((resolve) => { resolveHealth = resolve; }),
+  }));
+  const starting = session.start();
+  for (let i = 0; i < 200 && !resolveHealth; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(typeof resolveHealth, 'function', 'the health check was reached');
+  await session.stop();
+  resolveHealth({ ok: true });
+  await assert.rejects(starting, (error) => error.code === 'whisper_session_stopped');
+  assert.equal(session.running, false);
+  assert.equal(spawns, 1);
+});
+
+test('a spawn failure rejects start with whisper_spawn_failed instead of throwing uncaught', async () => {
+  const child = fakeChild();
+  const session = new WhisperServerSession(sessionOptions({
+    spawnImpl: () => child,
+    fetchImpl: async () => { throw new Error('down'); },
+  }));
+  const starting = session.start();
+  setImmediate(() => {
+    const error = new Error('spawn /bin/nope ENOENT');
+    error.code = 'ENOENT';
+    child.emit('error', error);
+  });
+  await assert.rejects(starting, (error) => error.code === 'whisper_spawn_failed' && /ENOENT/.test(error.message));
+  assert.equal(session.running, false);
+});
