@@ -54,7 +54,7 @@ const PROVIDERS = Object.freeze({
     // The fast default is text-only. Only ids known to accept images may be
     // sent screenshots; a trailing * matches a model family prefix.
     visionModels: [
-      'openai/gpt-4o*', 'openai/gpt-4.1*', 'openai/gpt-5*', 'openai/o3*', 'openai/o4*',
+      'openai/gpt-4o*', 'openai/gpt-4.1*', 'openai/gpt-5*', 'openai/o3', 'openai/o3-pro', 'openai/o4*',
       'anthropic/claude-3*', 'anthropic/claude-4*', 'anthropic/claude-sonnet-*', 'anthropic/claude-opus-*', 'anthropic/claude-haiku-*',
       'google/gemini-*', 'google/gemma-3-4b*', 'google/gemma-3-12b*', 'google/gemma-3-27b*',
       'meta-llama/llama-3.2-11b-vision*', 'meta-llama/llama-3.2-90b-vision*', 'meta-llama/llama-4*',

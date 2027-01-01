@@ -28,7 +28,10 @@ function isQuotaError(error) {
     return /\bquota\b/i.test(text);
   }
   if (/exceeded your current quota|\bquota\b|\bbilling\b|insufficient_quota/i.test(text)) {
-    return !/rate.?limit|too many requests/i.test(text);
+    // Quota or billing wording is decisive on the keyed providers too. Their
+    // messages often link the rate-limit docs page, which is not a claim that
+    // this particular error is a per-minute limit.
+    return true;
   }
   return false;
 }

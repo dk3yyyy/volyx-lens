@@ -210,6 +210,11 @@ test('text-only variants inside a vision-capable family are not treated as visio
     settings.smart = smart;
     assert.equal(resolveProvider(settings).supportsVision, false, 'o1 variants are text-only');
   }
+  settings.smart = false;
+  settings.models.openrouter = { fast: 'openai/o3-mini', smart: 'openai/o3-mini' };
+  assert.equal(resolveProvider(settings).supportsVision, false, 'o3-mini is text-only');
+  settings.models.openrouter = { fast: 'openai/o3', smart: 'openai/o3-pro' };
+  assert.equal(resolveProvider(settings).supportsVision, true, 'o3 and o3-pro accept images');
   settings.models.openrouter = { fast: 'google/gemma-3-1b-it', smart: 'google/gemma-3-27b-it' };
   settings.smart = false;
   assert.equal(resolveProvider(settings).supportsVision, false, 'Gemma 3 1B is text-only');

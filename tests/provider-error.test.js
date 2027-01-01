@@ -93,6 +93,13 @@ test('Gemini billing quota exhaustion still reports quota', () => {
   assert.match(sanitizeProviderError(error, { providerLabel: 'Gemini' }), /quota is exhausted/i);
 });
 
+test('a keyed provider quota message with a rate-limit docs link still reports quota', () => {
+  const error = Object.assign(new Error('You exceeded your current quota, please check your plan and billing details. See https://platform.openai.com/docs/guides/rate-limits'), { status: 429 });
+  assert.equal(isQuotaError(error), true);
+  assert.equal(isRateLimitError(error), false);
+  assert.match(sanitizeProviderError(error, { providerLabel: 'OpenAI' }), /quota is exhausted/i);
+});
+
 test('explicit billing wording wins over a rate-limit docs link and retryDelay', () => {
   const error = Object.assign(new Error(JSON.stringify({
     error: {
