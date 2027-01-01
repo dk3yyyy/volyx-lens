@@ -95,6 +95,16 @@ test('a recap that resolves after switching meetings does not touch the open one
   assert.match(body, /if \(stillOpen\(\)\) \{\n\s*if \(notesNow\) notesNow\.textContent = original;/);
 });
 
+test('a memory save that resolves after switching meetings leaves the open meeting alone', () => {
+  const start = renderer.indexOf("$('#meeting-memory-save').addEventListener('click'");
+  assert.ok(start > 0, 'the memory save handler exists');
+  const body = renderer.slice(start, start + 1600);
+  assert.match(body, /const requestedId = meetingDetail\.id;/);
+  assert.match(body, /const stillOpen = \(\) => !!meetingDetail && meetingDetail\.id === requestedId;/);
+  assert.match(body, /const result = await volyxLens\.meetingMemorySave\(requestedId\);\n\s*if \(!stillOpen\(\)\) return;/);
+  assert.match(body, /if \(stillOpen\(\)\) button\.disabled = false;/);
+});
+
 test('history list surfaces a text preview for search without shipping full turns', () => {
   assert.match(store, /function previewText\(turns\)/);
   assert.match(store, /return text\.slice\(0, 120\)/);
@@ -164,7 +174,7 @@ test('meeting memory is explicit, inspectable, and uses the trusted history brid
   for (const channel of ['memory-list', 'memory-save', 'memory-update', 'memory-set-enabled', 'memory-remove']) {
     assert.match(main, new RegExp(`handleTrusted\\('history:${channel}'`));
   }
-  assert.match(renderer, /volyxLens\.meetingMemorySave\(meetingDetail\.id\)/);
+  assert.match(renderer, /volyxLens\.meetingMemorySave\(requestedId\)/);
   assert.match(renderer, /volyxLens\.meetingMemoryUpdate\(entry\.id, draft\)/);
   assert.match(renderer, /const meetingMemoryDrafts = new Map\(\)/);
   assert.match(renderer, /content\.addEventListener\('input', \(\) => \{\s*meetingMemoryDrafts\.set\(entry\.id, \{ text: content\.value, base: entry\.memory\.content \}\);/);

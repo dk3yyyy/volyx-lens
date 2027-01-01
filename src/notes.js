@@ -7,12 +7,27 @@
 
 
 const HEADERS = [
-  ['summary', /^meeting summary\s*:?\s*$/i],
+  ['summary', /^(?:meeting\s+)?summary\s*:?\s*$/i],
   ['keyPoints', /^key points\s*:?\s*$/i],
   ['decisions', /^decisions\s*:?\s*$/i],
   ['actionItems', /^action items\s*:?\s*$/i],
   ['followUp', /^follow[- ]up\s*:?\s*$/i],
 ];
+
+// Accept the heading styles models actually emit: plain "Key Points:", markdown
+// headings ("### Key Points"), and bold labels ("**Key Points:**").
+function notesHeaderLabel(line) {
+  return String(line || '')
+    .trim()
+    .replace(/^#{1,6}\s*/, '')
+    // A colon can sit inside or outside the closing emphasis: "**Key Points:**"
+    // and "**Key Points**:". Strip it before and after the emphasis markers.
+    .replace(/\s*:\s*$/, '')
+    .replace(/^[*_`~]+/, '')
+    .replace(/[*_`~]+$/, '')
+    .replace(/\s*:\s*$/, '')
+    .trim();
+}
 
 function parseNotes(text) {
   const out = { summary: '', keyPoints: [], decisions: [], actionItems: [], followUp: [] };
@@ -24,10 +39,10 @@ function parseNotes(text) {
 
   for (const raw of lines) {
     const line = raw.trim();
-    const matched = HEADERS.find(([, re]) => re.test(line));
+    if (!line) continue; // blank lines separate paragraphs, they do not end a section
+    const matched = HEADERS.find(([, re]) => re.test(notesHeaderLabel(line)));
     if (matched) { cur = matched[0]; continue; }
     if (!cur) continue;
-    if (!line) { cur = null; continue; }
     buckets[cur].push(line);
   }
 

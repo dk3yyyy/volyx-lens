@@ -366,6 +366,27 @@ test('deleting one memory leaves its saved transcript and generated notes intact
   assert.deepEqual(after.notes, notes);
 });
 
+test('saving overlong notes returns notes_too_long instead of throwing', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meeting-store-memory-'));
+  const store = createMeetingStore({ dir });
+  try {
+    const saved = store.finalize({
+      turns: [{ channel: 'you', text: 'Keep the current plan.', ts: 1000 }],
+      enabled: true,
+    });
+    assert.equal(store.updateNotes(saved.id, {
+      summary: 'x'.repeat(4200),
+      source: 'cleaned',
+      sourceHash: 'a'.repeat(64),
+    }).updated, true);
+    const result = store.saveMemoryFromNotes(saved.id);
+    assert.deepEqual(result, { saved: false, reason: 'notes_too_long' });
+    assert.equal(store.listMemories().length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('source deletion fails closed when the meeting record cannot be read', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meeting-store-memory-'));
   let failRead = false;

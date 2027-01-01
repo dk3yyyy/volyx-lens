@@ -4606,6 +4606,8 @@ handleTrusted('history:memory-save', (_event, id) => {
     not_found: 'That meeting is no longer available.',
     read_failed: 'The meeting record could not be read from this device.',
     notes_not_found: 'Generate meeting notes before saving them to memory.',
+    notes_too_long: 'These meeting notes are too long to save as memory. Regenerate them more briefly or edit them first.',
+    memory_invalid: 'These meeting notes could not be turned into a saved memory.',
     write_failed: 'The saved memory could not be written to this device.',
   };
   throw new Error(messages[result.reason] || 'Meeting notes could not be saved to memory.');

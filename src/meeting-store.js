@@ -631,13 +631,24 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
       endedAt: loaded.record.endedAt,
       now: timestamp,
     });
-    const memory = createMeetingMemory({
-      meetingId: id,
-      endedAt: loaded.record.endedAt,
-      notes: loaded.record.notes,
-      existing: previous,
-      now: timestamp,
-    });
+    let memory;
+    try {
+      memory = createMeetingMemory({
+        meetingId: id,
+        endedAt: loaded.record.endedAt,
+        notes: loaded.record.notes,
+        existing: previous,
+        now: timestamp,
+      });
+    } catch (error) {
+      // Notes are intentionally unbounded, but a saved memory is capped. Return
+      // a structured result instead of letting the validation throw past the
+      // IPC reason mapping.
+      if (error && /characters or fewer/i.test(String(error.message || ''))) {
+        return { saved: false, reason: 'notes_too_long' };
+      }
+      return { saved: false, reason: 'memory_invalid' };
+    }
     try {
       loaded.record.memory = memory;
       writeRecord(loaded.target, loaded.record, loaded.stat);
