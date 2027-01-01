@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { createSTT, resolveTranscriptionMode } = require('../src/stt');
+const { createSTT, resolveTranscriptionMode, resetSidecar } = require('../src/stt');
 
 test('STT factory builds chain with OpenAI provider when key present', () => {
   const settings = {
@@ -277,3 +277,78 @@ test('clampLocalLanguage leaves auto-detect and undeclared language lists alone'
   assert.equal(clampLocalLanguage('ja', { languages: ['de', 'en', 'fr'] }), 'en');
 });
 
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function fakeSidecarFactory(created, starts = {}) {
+  return (modelId, language) => {
+    const instance = {
+      modelId,
+      language,
+      running: false,
+      stopped: 0,
+      start() {
+        const release = starts[modelId];
+        return (release ? release.promise : Promise.resolve()).then(() => { instance.running = true; });
+      },
+      async stop() { instance.running = false; instance.stopped += 1; },
+      setLanguage(next) { instance.language = next; },
+      async queueYou() { return { text: `from-${modelId}` }; },
+    };
+    created.push(instance);
+    return instance;
+  };
+}
+
+function localWhisperSettings(model) {
+  return { apiKeys: {}, transcription: { offlineEnabled: true, whisperModel: model, language: 'en' } };
+}
+
+test('changing the local whisper model replaces the running sidecar', async () => {
+  resetSidecar();
+  const created = [];
+  const factory = fakeSidecarFactory(created);
+  const base = createSTT(localWhisperSettings('base.en'), { env: {}, sidecarFactory: factory });
+  const small = createSTT(localWhisperSettings('small'), { env: {}, sidecarFactory: factory });
+
+  const first = await base.transcribe(Buffer.alloc(4000, 1));
+  assert.equal(first.text, 'from-base.en');
+  assert.equal(created.length, 1);
+  assert.equal(created[0].modelId, 'base.en');
+
+  const second = await small.transcribe(Buffer.alloc(4000, 1));
+  assert.equal(second.text, 'from-small');
+  assert.equal(created.length, 2, 'a different model starts a new sidecar');
+  assert.equal(created[1].modelId, 'small');
+  assert.equal(created[0].stopped, 1, 'the old model is stopped before the new one is used');
+  assert.equal(created[1].running, true);
+  resetSidecar();
+});
+
+test('a stale sidecar startup cannot clear a newer startup and leak an extra child', async () => {
+  resetSidecar();
+  const created = [];
+  const starts = { 'base.en': deferred(), small: deferred() };
+  const factory = fakeSidecarFactory(created, starts);
+  const a = createSTT(localWhisperSettings('base.en'), { env: {}, sidecarFactory: factory });
+  const b = createSTT(localWhisperSettings('small'), { env: {}, sidecarFactory: factory });
+
+  const first = a.transcribe(Buffer.alloc(4000, 1));
+  resetSidecar();
+  const second = b.transcribe(Buffer.alloc(4000, 1));
+  starts['base.en'].resolve();
+  await new Promise((done) => setTimeout(done, 0));
+  const third = b.transcribe(Buffer.alloc(4000, 1));
+  starts.small.resolve();
+  const [firstResult, secondResult, thirdResult] = await Promise.all([first, second, third]);
+
+  assert.equal(created.filter((instance) => instance.modelId === 'small').length, 1,
+    'concurrent requests share one replacement startup');
+  assert.equal(secondResult.text, 'from-small');
+  assert.equal(thirdResult.text, 'from-small');
+  assert.ok(firstResult.error, 'the reset request fails instead of publishing a stale sidecar');
+  resetSidecar();
+});
