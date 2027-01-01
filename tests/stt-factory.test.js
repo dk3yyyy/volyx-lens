@@ -352,3 +352,29 @@ test('a stale sidecar startup cannot clear a newer startup and leak an extra chi
   assert.ok(firstResult.error, 'the reset request fails instead of publishing a stale sidecar');
   resetSidecar();
 });
+
+test('a model change during startup stops the superseded sidecar immediately', async () => {
+  resetSidecar();
+  const created = [];
+  const starts = { 'base.en': deferred(), small: deferred() };
+  const factory = fakeSidecarFactory(created, starts);
+  const a = createSTT(localWhisperSettings('base.en'), { env: {}, sidecarFactory: factory });
+  const b = createSTT(localWhisperSettings('small'), { env: {}, sidecarFactory: factory });
+
+  const first = a.transcribe(Buffer.alloc(4000, 1));
+  await new Promise((done) => setTimeout(done, 0));
+  assert.equal(created.length, 1);
+  assert.equal(created[0].modelId, 'base.en');
+
+  const second = b.transcribe(Buffer.alloc(4000, 1));
+  await new Promise((done) => setTimeout(done, 0));
+  assert.equal(created.length, 2, 'the new model starts while the old startup is still pending');
+  assert.equal(created[0].stopped, 1, 'the superseded startup is stopped before its start() resolves');
+
+  starts['base.en'].resolve();
+  starts.small.resolve();
+  const [firstResult, secondResult] = await Promise.all([first, second]);
+  assert.ok(firstResult.error, 'the superseded request does not publish its stale sidecar');
+  assert.equal(secondResult.text, 'from-small');
+  resetSidecar();
+});

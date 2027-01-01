@@ -30,6 +30,7 @@ let sidecar = null; // lazily initialized, fully-started WhisperSidecar instance
 let sidecarModelId = null; // model the running singleton actually loaded
 let starting = null; // in-flight startup promise shared by concurrent requests
 let startingModelId = null; // model that the in-flight startup was requested for
+let startingInstance = null; // instance whose start() is still in flight
 let generation = 0; // bumped on reset to invalidate in-flight startups
 
 // Sidecar mode is strictly opt-in via VOLYX_LENS_WHISPER_SIDECAR env var
@@ -103,6 +104,7 @@ async function startSidecar(modelId, language, factory) {
     if (!starting || startingModelId !== modelId) {
       if (starting) resetSidecar(); // invalidate a startup for a different model
       const instance = factory(modelId, language);
+      startingInstance = instance;
       const requestedModelId = modelId;
       const requestedGeneration = generation;
       let startup;
@@ -110,17 +112,24 @@ async function startSidecar(modelId, language, factory) {
         // If a reset happened while this startup was pending, do not publish the
         // now-stale worker; stop it so it does not overlap a replacement.
         if (requestedGeneration !== generation) {
-          if (typeof instance.stop === 'function') instance.stop().catch(() => {});
+          // resetSidecar() already stopped an in-flight instance; stop it here
+          // only if it is still tracked as this startup's own instance.
+          if (startingInstance === instance) {
+            startingInstance = null;
+            if (typeof instance.stop === 'function') instance.stop().catch(() => {});
+          }
           throw new Error('sidecar reset during startup');
         }
         sidecar = instance;
         sidecarModelId = requestedModelId;
+        if (startingInstance === instance) startingInstance = null;
         if (starting === startup) {
           starting = null;
           startingModelId = null;
         }
         return instance;
       }).catch((error) => {
+        if (startingInstance === instance) startingInstance = null;
         // Only the startup that currently owns the slot may clear it. A stale
         // reset must never wipe a newer startup and allow a third instance.
         if (starting === startup) {
@@ -178,6 +187,12 @@ function resetSidecar() {
     sidecar = null;
   }
   sidecarModelId = null;
+  // Stop a startup that is still loading its model instead of waiting for it
+  // to finish; a replacement must not compete with the old model load.
+  if (startingInstance && typeof startingInstance.stop === 'function') {
+    startingInstance.stop().catch(() => {});
+  }
+  startingInstance = null;
   starting = null;
   startingModelId = null;
 }
