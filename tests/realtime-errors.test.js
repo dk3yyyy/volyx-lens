@@ -28,3 +28,15 @@ test('transport and audio failures keep their own categories', () => {
   assert.equal(classifyForDeepgram('socket closed').code, 'realtime_transport_failed');
   assert.equal(classifyForDeepgram('audio decode failed').code, 'realtime_audio_failed');
 });
+
+test('OpenAI-style TPM rate limits are not reported as authentication failures', () => {
+  const error = {
+    code: 'rate_limit_exceeded',
+    type: 'rate_limit_exceeded',
+    message: 'Rate limit reached for gpt-4o-transcribe in organization org-abc on tokens per min (TPM): Limit 10000, Used 5000, Requested 100.',
+  };
+  const classified = classifyRealtimeError(error, 'you');
+  assert.equal(classified.code, 'realtime_rate_limited');
+  assert.equal(classifyRealtimeError({ code: 'invalid_api_key', message: 'Incorrect API key provided' }, 'you').code,
+    'realtime_authentication_failed');
+});

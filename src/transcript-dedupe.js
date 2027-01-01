@@ -78,6 +78,10 @@ function substantialPhraseOverlap(left, right) {
   const leftTokens = normalizedLeft ? normalizedLeft.split(' ') : [];
   const rightTokens = normalizedRight ? normalizedRight.split(' ') : [];
   if (!leftTokens.length || !rightTokens.length) return 0;
+  // A 4-word reply contained in a much longer turn is not echo: coverage on the
+  // shorter side alone would suppress genuine short answers. Require the two
+  // sides to be of comparable length, as speechSimilarity already does.
+  if (Math.min(leftTokens.length, rightTokens.length) / Math.max(leftTokens.length, rightTokens.length) < MIN_LENGTH_RATIO) return 0;
   const phrase = longestContiguousTokenOverlap(leftTokens, rightTokens);
   const phraseCharacters = phrase.join(' ').length;
   const coverage = phrase.length / Math.min(leftTokens.length, rightTokens.length);

@@ -30,6 +30,16 @@ test('short acknowledgements and genuinely different speech are never suppressed
   ), false);
 });
 
+test('a genuine reply that reuses a phrase from a long opposite-channel turn is not suppressed', () => {
+  const them = {
+    channel: 'them',
+    text: 'So if we look at the whole pipeline the retry queue should preserve audio across failures and what does that actually mean for the user experience in practice',
+  };
+  const you = { channel: 'you', text: 'I think the retry queue should preserve audio in production' };
+  assert.equal(substantialPhraseOverlap(them.text, you.text), 0, 'containment in a much longer turn is not echo by itself');
+  assert.equal(areCrossTalkDuplicates(them, you), false);
+});
+
 test('same-channel repetitions remain valid transcript turns', () => {
   assert.equal(areCrossTalkDuplicates(
     { channel: 'them', text: video },
