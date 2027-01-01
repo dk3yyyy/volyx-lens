@@ -27,7 +27,8 @@ test('main process uses bounded chat history for every conversational mode and c
 
 test('main process resolves screen attachment and missing conversation before provider work', () => {
   assert.match(main, /shouldAttachScreen\(\{ mode, userText:/);
-  assert.match(main, /requiresVision: needsScreen/);
+  assert.match(main, /screenRequirement\(\{ mode, needsScreen \}\) === 'required'/);
+  assert.match(main, /requiresVision: screenRequired/);
   assert.match(main, /missingContextMessage\(\{ mode, transcript:/);
 });
 

@@ -13,6 +13,14 @@ function shouldAttachScreen({ mode, userText = '' } = {}) {
   return SCREEN_REFERENCE.test(String(userText || ''));
 }
 
+// How strongly a request depends on the screen. Combined Assist can fall back
+// to conversation context when the provider is text-only; screen-only modes
+// and explicit screen questions must fail clearly instead of running blind.
+function screenRequirement({ mode, needsScreen } = {}) {
+  if (!needsScreen) return 'none';
+  return mode === 'assist' ? 'optional' : 'required';
+}
+
 function missingContextMessage({ mode, transcript = [] } = {}) {
   if (!CONVERSATION_REQUIRED_MODES.has(mode)) return '';
   const hasConversation = Array.isArray(transcript) && transcript.some((turn) => String((turn && turn.text) || '').trim());
@@ -23,6 +31,7 @@ function missingContextMessage({ mode, transcript = [] } = {}) {
 
 module.exports = {
   shouldAttachScreen,
+  screenRequirement,
   missingContextMessage,
   SOURCE_UNCERTAINTY_RULE,
   UNTRUSTED_INPUT_RULE,
