@@ -2015,6 +2015,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
         return micCapture;
       } catch (error) {
         if (stream) stream.getTracks().forEach((track) => track.stop());
+        if (epoch !== captureEpoch) return null;
         setAudioHealth('you', 'Failed', 0);
         volyxLens.log('mic error: ' + (error && error.message));
         return null;
@@ -2053,6 +2054,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
         return sysCapture;
       } catch (error) {
         if (stream) stream.getTracks().forEach((track) => track.stop());
+        if (epoch !== captureEpoch) return null;
         setAudioHealth('them', 'Failed', 0);
         volyxLens.log('system audio error: ' + (error && error.message));
         return null;
@@ -2688,14 +2690,17 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       startSessionClock();
       if (micEnabled()) startMic(); else setAudioHealth('you', 'Disabled', 0);
       if (!systemEnabled()) setAudioHealth('them', 'Disabled', 0);
-      else if (volyxLens.platform !== 'darwin') startSystemAudio();
+      // Only Windows captures system audio in the renderer. macOS and Linux use
+      // main-process sources (ScreenCaptureKit helper / PulseAudio monitor), so
+      // starting loopback here as well would interleave two "Them" streams.
+      else if (volyxLens.platform === 'win32') startSystemAudio();
     } else {
       meetingDetectedSince = null;
       $('#meeting-indicator').classList.add('hidden');
       captureEpoch += 1;
       stopSessionClock();
       stopMic();
-      if (volyxLens.platform !== 'darwin') stopSystemAudio();
+      if (volyxLens.platform === 'win32') stopSystemAudio();
       partialTranscript.you = null; partialTranscript.them = null; renderTranscriptWorkspace();
       $('#connection-count').textContent = `0/${activeChannelCount()} connections`;
       $('#transcript-latency').textContent = 'Latency —';
