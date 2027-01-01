@@ -11,7 +11,9 @@ const path = require('node:path');
 
 const ELF_HEADER_BYTES = 64;
 const ELF_MACHINES = Object.freeze({ 62: 'x64', 183: 'arm64' });
-const TESSERACT_SONAME = 'libtesseract.so.5';
+// Ubuntu 22.04 (still used by the signed Linux release runners) ships Tesseract
+// 4 with libtesseract.so.4; newer releases ship Tesseract 5 (libtesseract.so.5).
+const TESSERACT_SONAMES = Object.freeze(['libtesseract.so.5', 'libtesseract.so.4']);
 // Older Ubuntu releases use Leptonica 5; Ubuntu 26.04 uses Leptonica 6.
 const LEPTONICA_SONAMES = Object.freeze(['liblept.so.5', 'libleptonica.so.6']);
 const BASE_LIBRARIES = new Set([
@@ -102,7 +104,7 @@ function parseLddOutput(output) {
   return dependencies;
 }
 
-function resolveLibraryClosure(binaryPath, { lddRunner, requiredLibraries = [TESSERACT_SONAME] } = {}) {
+function resolveLibraryClosure(binaryPath, { lddRunner, requiredLibraries = null } = {}) {
   if (typeof lddRunner !== 'function') throw new Error('An ldd runner is required to resolve the Tesseract dependency closure.');
   const libraries = new Map();
   const visited = new Set();
@@ -128,8 +130,12 @@ function resolveLibraryClosure(binaryPath, { lddRunner, requiredLibraries = [TES
       }
     }
   }
-  for (const required of requiredLibraries) {
-    if (!libraries.has(required)) throw new Error(`ldd did not report required library ${required} for ${binaryPath}.`);
+  if (requiredLibraries) {
+    for (const required of requiredLibraries) {
+      if (!libraries.has(required)) throw new Error(`ldd did not report required library ${required} for ${binaryPath}.`);
+    }
+  } else if (!TESSERACT_SONAMES.some((soname) => libraries.has(soname))) {
+    throw new Error(`ldd did not report required Tesseract library (${TESSERACT_SONAMES.join(' or ')}) for ${binaryPath}.`);
   }
   if (!LEPTONICA_SONAMES.some((soname) => libraries.has(soname))) {
     throw new Error(`ldd did not report required Leptonica library (${LEPTONICA_SONAMES.join(' or ')}) for ${binaryPath}.`);
@@ -266,8 +272,11 @@ function validateManifest(manifest, { arch } = {}) {
     }
     roles.set(file.role, (roles.get(file.role) || 0) + 1);
   }
-  for (const required of ['tesseract', `lib/${TESSERACT_SONAME}`, 'tessdata/eng.traineddata']) {
+  for (const required of ['tesseract', 'tessdata/eng.traineddata']) {
     if (!paths.has(required)) throw new Error(`Bundled Tesseract manifest is missing required file ${required}.`);
+  }
+  if (!TESSERACT_SONAMES.some((soname) => paths.has(`lib/${soname}`))) {
+    throw new Error(`Bundled Tesseract manifest is missing required library (${TESSERACT_SONAMES.join(' or ')}).`);
   }
   if (!LEPTONICA_SONAMES.some((soname) => paths.has(`lib/${soname}`))) {
     throw new Error(`Bundled Tesseract manifest is missing required Leptonica library (${LEPTONICA_SONAMES.join(' or ')}).`);
@@ -388,4 +397,5 @@ module.exports = {
   validateBundleFiles,
   verifyLddResolution,
   sha256File,
+  TESSERACT_SONAMES,
 };
