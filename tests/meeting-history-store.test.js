@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createMeetingStore, snapshotTurns, fingerprint, isSafeId, MAX_RECORDS } = require('../src/meeting-store');
+const { createMeetingStore, snapshotTurns, fingerprint, isSafeId, MAX_RECORDS, MAX_RECORD_TURNS } = require('../src/meeting-store');
 const { getDefaultSettings } = require('../src/provider-config');
 
 const root = path.join(__dirname, '..');
@@ -214,6 +214,44 @@ test('finalize reports how many saved meetings the cap removed', () => {
   assert.equal(store.list().length, MAX_RECORDS);
   assert.equal(store.get(firstId), null, 'the oldest record is the one removed');
   assert.ok(store.get(last.id), 'the newest record under the cap survives');
+});
+
+test('restored records with a future endedAt do not make the next save delete itself', () => {
+  const directory = temporaryDirectory();
+  const store = createMeetingStore({ dir: directory });
+  const future = Date.now() + 365 * 24 * 60 * 60 * 1000;
+  const imported = store.importRecords(Array.from({ length: MAX_RECORDS }, (_, i) => ({
+    id: `future-${i}`,
+    turns: [{ channel: 'you', text: `Future meeting ${i}`, ts: i }],
+    endedAt: future + i,
+  })));
+  assert.equal(imported.imported, MAX_RECORDS);
+  const saved = store.finalize({
+    turns: [{ channel: 'you', text: 'Saved just now', ts: 1 }],
+    enabled: true,
+    endedAt: Date.now(),
+  });
+  assert.equal(saved.saved, true);
+  assert.equal(saved.pruned, 1, 'the cap still evicts one record');
+  assert.ok(store.get(saved.id), 'the meeting just saved is still readable');
+  assert.ok(store.list().some((entry) => entry.id === saved.id), 'the meeting just saved is still listed');
+  assert.equal(store.list().length, MAX_RECORDS);
+});
+
+test('appending turns to a saved meeting keeps the per-record cap', () => {
+  const directory = temporaryDirectory();
+  const store = createMeetingStore({ dir: directory });
+  const first = Array.from({ length: 4500 }, (_, i) => ({ id: i + 1, channel: 'you', text: `Turn ${i}`, ts: i }));
+  const saved = store.finalize({ turns: first, enabled: true, endedAt: 5000 });
+  assert.equal(saved.turnCount, 4500);
+  const more = Array.from({ length: 800 }, (_, i) => ({ id: 4501 + i, channel: 'you', text: `Turn ${4500 + i}`, ts: 4500 + i }));
+  const appended = store.finalize({ turns: more, recordId: saved.id, enabled: true, endedAt: 9000 });
+  assert.equal(appended.saved, true);
+  assert.equal(appended.turnCount, MAX_RECORD_TURNS);
+  assert.equal(store.list()[0].turnCount, MAX_RECORD_TURNS);
+  const record = store.get(saved.id);
+  assert.equal(record.turns.length, MAX_RECORD_TURNS);
+  assert.equal(record.turns[0].ts, 300, 'the oldest 300 turns were dropped, not the newest');
 });
 
 test('snapshotTurns normalizes channels, drops blank text, and caps turn count', () => {

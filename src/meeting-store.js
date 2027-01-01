@@ -263,7 +263,7 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
    * Returns the number removed so the caller can say so: a record disappearing
    * with no message reads as a bug, and the saved meeting was the only copy.
    */
-  function prune() {
+  function prune({ protectId = null } = {}) {
     sweepTemporaryFiles();
     let entries;
     try {
@@ -280,15 +280,35 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
         const record = JSON.parse(fsImpl.readFileSync(path.join(dir, name), 'utf8'));
         if (!isRecordShape(record)) continue;
         const stat = fsImpl.statSync(path.join(dir, name));
-        timed.push({ name, mtimeMs: stat.mtimeMs });
+        timed.push({
+          name,
+          endedAt: Number.isFinite(record.endedAt) ? record.endedAt : null,
+          mtimeMs: stat.mtimeMs,
+        });
       } catch {
         // A corrupt file is not a saved meeting; do not use it as a reason to
         // delete a valid one.
       }
     }
     if (timed.length <= MAX_RECORDS) return { removed: 0 };
-    timed.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    // Rank by the same key list() sorts by. mtime alone drifts from it: an
+    // append keeps the record's original mtime, and restored records carry the
+    // endedAt from their backup. mtime is only the tiebreaker.
+    const rank = (entry) => (entry.endedAt === null ? entry.mtimeMs : entry.endedAt);
+    timed.sort((a, b) => (rank(b) - rank(a)) || (b.mtimeMs - a.mtimeMs));
     const keep = new Set(timed.slice(0, MAX_RECORDS).map((entry) => entry.name));
+    // The record just written by finalize() must never be the one evicted: the
+    // caller reports it as saved and starts appending to it. It takes the slot
+    // of the lowest-ranked record that would otherwise have been kept, so the
+    // cap still holds.
+    if (protectId) {
+      const protectedName = path.basename(recordPath(protectId));
+      if (!keep.has(protectedName)) {
+        const lowestKept = timed.slice(0, MAX_RECORDS).pop();
+        if (lowestKept && lowestKept.name !== protectedName) keep.delete(lowestKept.name);
+        keep.add(protectedName);
+      }
+    }
     let removed = 0;
     for (const entry of timed) {
       if (keep.has(entry.name)) continue;
@@ -323,8 +343,9 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
       // A restore can split or reorder already-saved turns. Rewriting the
       // bounded live transcript is simpler and safer than trying to infer a
       // delta across restarted turn ids and changed segment boundaries.
-      const mergedTurns = [...turns].sort((left, right) =>
-        (Number.isFinite(left.ts) ? left.ts : Infinity) - (Number.isFinite(right.ts) ? right.ts : Infinity));
+      const mergedTurns = [...turns]
+        .sort((left, right) => (Number.isFinite(left.ts) ? left.ts : Infinity) - (Number.isFinite(right.ts) ? right.ts : Infinity))
+        .slice(-MAX_RECORD_TURNS);
       const nextSuppressed = Array.isArray(suppressedYouSegments)
         ? normalizeSuppressedYouSegments(suppressedYouSegments)
         : normalizeSuppressedYouSegments(existing.suppressedYouSegments);
@@ -335,6 +356,9 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
         meeting: existing.meeting === true || meeting === true,
         turnCount: mergedTurns.length,
         turns: mergedTurns,
+        // A cleaned copy describes these exact turns; when a rewrite changes
+        // their number the stored copy no longer applies to them.
+        cleaned: Array.isArray(existing.cleaned && existing.cleaned.texts) && existing.cleaned.texts.length === mergedTurns.length ? existing.cleaned : null,
         suppressedYouSegments: nextSuppressed,
       };
       writeRecord(target, merged, stat);
@@ -349,7 +373,9 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
     if (!additions.length && !suppressedChanged) return { saved: false, reason: 'no_new_content', id };
     const existingEnd = Number(existing.endedAt);
     const mergedTurns = additions.length
-      ? [...existing.turns, ...additions].sort((left, right) => (Number.isFinite(left.ts) ? left.ts : Infinity) - (Number.isFinite(right.ts) ? right.ts : Infinity))
+      ? [...existing.turns, ...additions]
+        .sort((left, right) => (Number.isFinite(left.ts) ? left.ts : Infinity) - (Number.isFinite(right.ts) ? right.ts : Infinity))
+        .slice(-MAX_RECORD_TURNS)
       : existing.turns;
     const merged = {
       ...existing,
@@ -357,6 +383,9 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
       meeting: existing.meeting === true || meeting === true,
       turnCount: mergedTurns.length,
       turns: mergedTurns,
+      // A cleaned copy describes these exact turns; when an append changes
+      // their number the stored copy no longer applies to them.
+      cleaned: Array.isArray(existing.cleaned && existing.cleaned.texts) && existing.cleaned.texts.length === mergedTurns.length ? existing.cleaned : null,
       // The live list is authoritative: restoring a line removes its hidden
       // copy, and the same bounded list is checkpointed on later stops.
       suppressedYouSegments: nextSuppressed,
@@ -419,7 +448,7 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
     lastWriteMs = writeStamp;
     try { fsImpl.utimesSync(target, writeStamp / 1000, writeStamp / 1000); } catch {}
     lastSavedFingerprint = fp;
-    const { removed } = prune();
+    const { removed } = prune({ protectId: id });
     return { saved: true, id, turnCount: normalized.length, pruned: removed };
   }
 
