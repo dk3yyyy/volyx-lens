@@ -201,6 +201,32 @@ test('Ollama resolves ready without any API key against its local endpoint', () 
   assert.equal(resolveProvider(settings).supportsVision, true, 'Ollama vision ids are matched by family');
 });
 
+test('text-only variants inside a vision-capable family are not treated as vision models', () => {
+  const settings = getDefaultSettings();
+  settings.provider = 'openrouter';
+  settings.apiKeys.openrouter = 'test-key';
+  settings.models.openrouter = { fast: 'openai/o1-mini', smart: 'openai/o1-preview' };
+  for (const smart of [false, true]) {
+    settings.smart = smart;
+    assert.equal(resolveProvider(settings).supportsVision, false, 'o1 variants are text-only');
+  }
+  settings.models.openrouter = { fast: 'google/gemma-3-1b-it', smart: 'google/gemma-3-27b-it' };
+  settings.smart = false;
+  assert.equal(resolveProvider(settings).supportsVision, false, 'Gemma 3 1B is text-only');
+  settings.smart = true;
+  assert.equal(resolveProvider(settings).supportsVision, true, 'Gemma 3 27B accepts images');
+
+  settings.provider = 'ollama';
+  settings.models.ollama = { fast: 'gemma3:1b', smart: 'gemma3:4b' };
+  settings.smart = false;
+  assert.equal(resolveProvider(settings).supportsVision, false, 'gemma3:1b is text-only');
+  settings.smart = true;
+  assert.equal(resolveProvider(settings).supportsVision, true, 'gemma3:4b accepts images');
+  settings.models.ollama = { fast: 'gemma3:latest', smart: 'llama3.3' };
+  settings.smart = false;
+  assert.equal(resolveProvider(settings).supportsVision, true);
+});
+
 test('Ollama still requires a model name before it is ready', () => {
   const settings = getDefaultSettings();
   settings.provider = 'ollama';

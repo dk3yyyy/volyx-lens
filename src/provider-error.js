@@ -18,11 +18,14 @@ function isQuotaError(error) {
   const googleStatus = code === 'resource_exhausted' || upstreamType === 'resource_exhausted' || /\bresource_exhausted\b/.test(text);
   if (googleStatus) {
     // Google returns RESOURCE_EXHAUSTED for ordinary per-minute bursts as well
-    // as for real billing exhaustion. A RetryInfo delay or a per-minute/per-second
-    // metric means "wait", not "top up".
+    // as for real billing exhaustion. Explicit billing/plan wording is decisive
+    // even when the body also links rate-limit docs or carries a RetryInfo hint.
+    if (/billing|payment|check your plan|plan and billing|exceeded your current quota|upgrade your plan/i.test(text)) return true;
+    // Otherwise a RetryInfo delay or a per-minute/per-second metric means
+    // "wait", not "top up".
     if (extractRetryDelaySeconds(String((error && error.message) || '')) !== null) return false;
     if (/\bper[- ]?(?:minute|second)\b|requests per (?:minute|second)|rate.?limit/i.test(text)) return false;
-    return /billing|payment|check your plan|exceeded your current quota|\bquota\b/i.test(text);
+    return /\bquota\b/i.test(text);
   }
   if (/exceeded your current quota|\bquota\b|\bbilling\b|insufficient_quota/i.test(text)) {
     return !/rate.?limit|too many requests/i.test(text);

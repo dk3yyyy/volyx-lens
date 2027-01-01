@@ -92,3 +92,17 @@ test('Gemini billing quota exhaustion still reports quota', () => {
   assert.equal(isRateLimitError(error), false);
   assert.match(sanitizeProviderError(error, { providerLabel: 'Gemini' }), /quota is exhausted/i);
 });
+
+test('explicit billing wording wins over a rate-limit docs link and retryDelay', () => {
+  const error = Object.assign(new Error(JSON.stringify({
+    error: {
+      code: 429,
+      status: 'RESOURCE_EXHAUSTED',
+      message: 'You exceeded your current quota, please check your plan and billing details. See https://ai.google.dev/gemini-api/docs/rate-limits',
+      details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '12s' }],
+    },
+  })), { status: 429 });
+  assert.equal(isQuotaError(error), true);
+  assert.equal(isRateLimitError(error), false);
+  assert.match(sanitizeProviderError(error, { providerLabel: 'Gemini' }), /quota is exhausted/i);
+});
