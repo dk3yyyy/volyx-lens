@@ -137,6 +137,10 @@ test('a backtick inside a URL does not open a code span across lines', () => {
   );
 });
 
+test('a URL inside inline code does not protect the prose after the closing backtick', () => {
+  assert.equal(normalizeAnswerText('`https://example.com`—done'), '`https://example.com`, done');
+});
+
 test('an indented code block is preserved while surrounding prose is normalised', () => {
   const block = [
     '    git log --oneline — file  --stat',

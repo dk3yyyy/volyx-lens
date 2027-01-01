@@ -169,21 +169,27 @@ function findUnclosedInlineOpener(body) {
 function normalizeInlineParagraph(paragraphLines) {
   const text = paragraphLines.join('\n');
   if (text === '') return paragraphLines;
-  const protectedChars = new Uint8Array(text.length);
-  const protect = (start, end) => {
+  const mark = (array, start, end) => {
     const from = Math.max(0, start);
     const to = Math.min(text.length, end);
-    for (let index = from; index < to; index += 1) protectedChars[index] = 1;
+    for (let index = from; index < to; index += 1) array[index] = 1;
   };
 
+  const indentationIntervals = [];
   let lineStart = 0;
   for (const line of paragraphLines) {
     const indent = /^[ \t]*/.exec(line)[0].length;
-    if (indent > 0) protect(lineStart, lineStart + indent);
+    if (indent > 0) indentationIntervals.push([lineStart, lineStart + indent]);
     lineStart += line.length + 1;
   }
-  for (const [start, end] of urlIntervals(text)) protect(start, end);
+  const urls = urlIntervals(text);
+  // Scan code spans with URLs provisionally protected: a URL token wins over
+  // backticks inside it when the URL starts first.
+  const provisional = new Uint8Array(text.length);
+  for (const [start, end] of indentationIntervals) mark(provisional, start, end);
+  for (const [start, end] of urls) mark(provisional, start, end);
 
+  const codeSpans = [];
   let position = 0;
   while (position < text.length) {
     const tick = text.indexOf('`', position);
@@ -191,7 +197,7 @@ function normalizeInlineParagraph(paragraphLines) {
     let runEnd = tick + 1;
     while (text[runEnd] === '`') runEnd += 1;
     const width = runEnd - tick;
-    if (protectedChars[tick]) {
+    if (provisional[tick]) {
       position = runEnd;
       continue;
     }
@@ -212,8 +218,20 @@ function normalizeInlineParagraph(paragraphLines) {
       position = runEnd;
       continue;
     }
-    protect(tick, close + width);
+    codeSpans.push([tick, close + width]);
     position = close + width;
+  }
+
+  // A URL that starts inside a code span is already protected by that span.
+  // Its whitespace-delimited match must not reach past the closing backtick
+  // into adjacent prose ("`https://example.com`—done").
+  const protectedChars = new Uint8Array(text.length);
+  for (const [start, end] of indentationIntervals) mark(protectedChars, start, end);
+  for (const [start, end] of codeSpans) mark(protectedChars, start, end);
+  for (const [start, end] of urls) {
+    if (!codeSpans.some(([spanStart, spanEnd]) => start >= spanStart && start < spanEnd)) {
+      mark(protectedChars, start, end);
+    }
   }
 
   let out = '';

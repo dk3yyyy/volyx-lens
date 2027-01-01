@@ -74,6 +74,8 @@ test('streaming follows the whole-answer rules for fences, indented text, tables
     'See https://x.test/`path\nprose — next ` end.\n',
     'Use ``` here\n```js\nconst a = 1 — 2;\n```\nDone — now.\n',
     'Use `git —\n--oneline\n',
+    '`https://example.com`—done\n',
+    'Intro\n    Use `git log —\n    --oneline` done.\n',
   ];
   for (const answer of fixtures) {
     const chunked = feed([...answer.match(/[\s\S]{1,4}/g)]);

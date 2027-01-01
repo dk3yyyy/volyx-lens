@@ -2,6 +2,7 @@
 
 const {
   normalizeAnswerText,
+  normalizeInlineParagraph,
   normalizeProseLine,
   parseFenceOpen,
   isFenceClose,
@@ -26,13 +27,19 @@ function createStreamingNormalizer({ normalize = normalizeAnswerText } = {}) {
   let fence = null;
   let inIndentedCode = false;
   let previousLineBlank = true;
-  let pending = null; // { lines: string[] }: an open paragraph with an unresolved inline span
+  let pending = null; // { lines: string[], indentedStart: boolean }: a paragraph with an unresolved inline span
 
   function flushPending(trailingNewline) {
     if (!pending) return '';
     const paragraph = pending.lines.join('\n');
+    // normalizeAnswerText applied to an indented continuation line alone would
+    // classify it as an indented code block. This pending block is known to be a
+    // prose paragraph continuation, so run the inline paragraph normaliser.
+    const normalized = pending.indentedStart
+      ? normalizeInlineParagraph(pending.lines).join('\n')
+      : normalize(paragraph);
     pending = null;
-    return normalize(paragraph) + (trailingNewline ? '\n' : '');
+    return normalized + (trailingNewline ? '\n' : '');
   }
 
   function consumeLineNormal(line) {
@@ -63,9 +70,10 @@ function createStreamingNormalizer({ normalize = normalizeAnswerText } = {}) {
     if (TABLE_ROW.test(line)) return line;
     // A line with an unresolved inline opener may close on a later line. Hold
     // its paragraph until a boundary so the whole-answer scanner pairs every
-    // span, including later candidates after a stray backtick or inside a URL.
-    if (!INDENTED_CODE.test(line) && findUnclosedInlineOpener(line)) {
-      pending = { lines: [line] };
+    // span, including later candidates after a stray backtick, a backtick in a
+    // URL, or code on an indented paragraph continuation.
+    if (findUnclosedInlineOpener(line)) {
+      pending = { lines: [line], indentedStart: INDENTED_CODE.test(line) };
       return null;
     }
     return INDENTED_CODE.test(line) ? normalizeProseLine(line) : normalize(line);
