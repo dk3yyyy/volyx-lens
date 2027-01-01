@@ -97,7 +97,22 @@
     return Number.isNaN(time.getTime()) ? 'Unknown time' : time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   }
 
+  // The transcript workspace also hosts the Slides toggle and panel. While
+  // Slides is on (or has slides to show) it must stay visible even when no
+  // Listening session and no transcript rows exist.
+  function slidesShowWorkspace() {
+    return slideTracking.active || slideTracking.paused || slideTracking.slides.length > 0;
+  }
+
   function renderSlideTracking(value) {
+    const slidesHadWorkspace = slideTracking.active || slideTracking.paused || slideTracking.slides.length > 0;
+    // Called from both exits below. It is local to this function so the
+    // isolated vm harness in tests/slide-failure-state.test.js can still load
+    // renderSlideTracking on its own.
+    const syncWorkspace = () => {
+      const slidesHaveWorkspace = slideTracking.active || slideTracking.paused || slideTracking.slides.length > 0;
+      if (slidesHaveWorkspace !== slidesHadWorkspace && typeof renderTranscriptWorkspace === 'function') renderTranscriptWorkspace();
+    };
     if (value && typeof value === 'object') {
       const active = value.enabled === true && value.active === true;
       slideTracking = {
@@ -146,6 +161,7 @@
       empty.className = 'task-context-empty';
       empty.textContent = slideTracking.active ? 'Waiting for a stable slide change…' : 'No slide changes detected.';
       list.appendChild(empty);
+      syncWorkspace();
       return;
     }
     for (const slide of slideTracking.slides) {
@@ -182,6 +198,7 @@
       row.appendChild(copy);
       list.appendChild(row);
     }
+    syncWorkspace();
   }
 
   // Main sends one fixed clause per capture (and a state-level fallback for older
@@ -2315,7 +2332,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     if (searching && visibleRows.length && transcriptSearchIndex >= visibleRows.length) {
       transcriptSearchIndex = visibleRows.length - 1;
     }
-    const hideWorkspace = !listeningActive && allVisibleRows.length === 0;
+    const hideWorkspace = !listeningActive && allVisibleRows.length === 0 && !slidesShowWorkspace();
     workspace.classList.toggle('hidden', hideWorkspace);
     if (hideWorkspace) {
       $('#session-diagnostics').classList.add('hidden');
