@@ -1425,7 +1425,19 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
         break;
       }
     } catch (error) { showStatus(error && error.message ? error.message : 'Meeting notes could not be generated.'); }
-    finally { meetingNotesGenerating = false; button.disabled = false; button.textContent = original; memoryButton.disabled = !hasMeetingNotes(meetingDetail && meetingDetail.notes); }
+    finally {
+      meetingNotesGenerating = false;
+      // The shared buttons belong to whichever meeting is open now. Derive
+      // their state instead of forcing them enabled: a response that lands
+      // after a switch must not re-enable Generate while cleanup or a live
+      // answer owns the provider.
+      const notesNow = $('#meeting-notes-generate');
+      if (notesNow) notesNow.disabled = busy || meetingCleanRunning || meetingNotesGenerating;
+      if (stillOpen()) {
+        if (notesNow) notesNow.textContent = original;
+        memoryButton.disabled = !hasMeetingNotes(meetingDetail && meetingDetail.notes);
+      }
+    }
   });
 
   $('#meeting-memory-save').addEventListener('click', async () => {
