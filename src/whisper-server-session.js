@@ -188,7 +188,10 @@ class WhisperServerSession {
       if (raced.type === 'exit') { exitCode = raced.code; break; }
       let res = null;
       try {
-        res = await this.fetchImpl(this._endpoint('/'));
+        // /health is the state-aware route: it answers 503 until the model is
+        // loaded. / returns the HTML landing page with 200 regardless, so it
+        // cannot tell ready from still-loading.
+        res = await this.fetchImpl(this._endpoint('/health'));
       } catch { /* not up yet */ }
       if (token !== this.startToken) throw cancelled();
       if (res && res.ok !== false) { this._setState('ready'); return; }
