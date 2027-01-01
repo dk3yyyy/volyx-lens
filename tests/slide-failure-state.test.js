@@ -666,4 +666,12 @@ test('slide states redraw the workspace so its Slides controls stay reachable', 
   context.renderSlideTracking({ enabled: false, active: false, paused: false, slides: [], total: 0 });
   assert.equal(workspace.classList.contains('hidden'), true, 'clearing the last slide hides the workspace again');
   assert.equal(context.workspaceRedraws, baselineRedraws + 2, 'clearing redraws the workspace');
+
+  // Slides that arrived while the workspace was hidden must open it even with
+  // tracking off: this is the exit that returns from inside the slide loop.
+  const fresh = workspaceVisibilityHarness();
+  assert.equal(fresh.workspace.classList.contains('hidden'), true);
+  fresh.context.renderSlideTracking({ enabled: false, active: false, paused: false, slides: [{ sequence: 2, detectedAt: 2, ocrStatus: 'failed', text: '' }], total: 1 });
+  assert.equal(fresh.workspace.classList.contains('hidden'), false, 'retained slides open the workspace with tracking off');
+  assert.equal(fresh.context.workspaceRedraws, 1, 'off-to-retained-slide redraws the workspace');
 });
