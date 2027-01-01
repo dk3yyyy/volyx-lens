@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createMeetingStore, snapshotTurns, fingerprint, isSafeId, MAX_RECORDS } = require('../src/meeting-store');
+const { createMeetingStore, snapshotTurns, fingerprint, isSafeId, MAX_RECORDS, MAX_RECORD_TURNS } = require('../src/meeting-store');
 const { getDefaultSettings } = require('../src/provider-config');
 
 const root = path.join(__dirname, '..');
@@ -216,6 +216,44 @@ test('finalize reports how many saved meetings the cap removed', () => {
   assert.ok(store.get(last.id), 'the newest record under the cap survives');
 });
 
+test('restored records with a future endedAt do not make the next save delete itself', () => {
+  const directory = temporaryDirectory();
+  const store = createMeetingStore({ dir: directory });
+  const future = Date.now() + 365 * 24 * 60 * 60 * 1000;
+  const imported = store.importRecords(Array.from({ length: MAX_RECORDS }, (_, i) => ({
+    id: `future-${i}`,
+    turns: [{ channel: 'you', text: `Future meeting ${i}`, ts: i }],
+    endedAt: future + i,
+  })));
+  assert.equal(imported.imported, MAX_RECORDS);
+  const saved = store.finalize({
+    turns: [{ channel: 'you', text: 'Saved just now', ts: 1 }],
+    enabled: true,
+    endedAt: Date.now(),
+  });
+  assert.equal(saved.saved, true);
+  assert.equal(saved.pruned, 1, 'the cap still evicts one record');
+  assert.ok(store.get(saved.id), 'the meeting just saved is still readable');
+  assert.ok(store.list().some((entry) => entry.id === saved.id), 'the meeting just saved is still listed');
+  assert.equal(store.list().length, MAX_RECORDS);
+});
+
+test('appending turns to a saved meeting keeps the per-record cap', () => {
+  const directory = temporaryDirectory();
+  const store = createMeetingStore({ dir: directory });
+  const first = Array.from({ length: 4500 }, (_, i) => ({ id: i + 1, channel: 'you', text: `Turn ${i}`, ts: i }));
+  const saved = store.finalize({ turns: first, enabled: true, endedAt: 5000 });
+  assert.equal(saved.turnCount, 4500);
+  const more = Array.from({ length: 800 }, (_, i) => ({ id: 4501 + i, channel: 'you', text: `Turn ${4500 + i}`, ts: 4500 + i }));
+  const appended = store.finalize({ turns: more, recordId: saved.id, enabled: true, endedAt: 9000 });
+  assert.equal(appended.saved, true);
+  assert.equal(appended.turnCount, MAX_RECORD_TURNS);
+  assert.equal(store.list()[0].turnCount, MAX_RECORD_TURNS);
+  const record = store.get(saved.id);
+  assert.equal(record.turns.length, MAX_RECORD_TURNS);
+  assert.equal(record.turns[0].ts, 300, 'the oldest 300 turns were dropped, not the newest');
+});
+
 test('snapshotTurns normalizes channels, drops blank text, and caps turn count', () => {
   const normalized = snapshotTurns([
     { id: 1, channel: 'you', text: 'hello', ts: 1 },
@@ -308,4 +346,80 @@ test('finalize falls back to capture timestamps for new-session and app-quit pat
   assert.match(main, /endedAt = opts\.endedAt \|\| lastCaptureEndedAt/);
   assert.match(main, /finalizeMeeting\('new-session'\)/);
   assert.match(main, /finalizeMeeting\('app-quit'\)/);
+});
+test('a protectId that is not in the candidate list does not evict an extra meeting', () => {
+  const directory = temporaryDirectory();
+  const store = createMeetingStore({ dir: directory });
+  for (let i = 0; i < MAX_RECORDS; i += 1) {
+    store.finalize({
+      turns: [{ id: i + 1, channel: 'you', text: `Saved ${i + 1}`, ts: 1000 + i }],
+      enabled: true,
+      endedAt: 2000 + i,
+    });
+  }
+  // A record another instance wrote (list() would show it) pushes the count over.
+  fs.writeFileSync(path.join(directory, 'extra-record.json'), JSON.stringify({
+    id: 'extra-record',
+    turns: [{ id: 1, channel: 'you', text: 'Extra', ts: 9999 }],
+    endedAt: 9999,
+  }));
+  const result = store.prune({ protectId: 'never-written' });
+  assert.equal(result.removed, 1, 'only the over-cap record is removed');
+  assert.equal(store.list().length, MAX_RECORDS);
+});
+
+test('a legacy record without endedAt ranks last, matching list()', () => {
+  const directory = temporaryDirectory();
+  const store = createMeetingStore({ dir: directory });
+  for (let i = 0; i < MAX_RECORDS - 1; i += 1) {
+    store.finalize({
+      turns: [{ id: i + 1, channel: 'you', text: `Timed ${i + 1}`, ts: 1000 + i }],
+      enabled: true,
+      endedAt: 2000 + i,
+    });
+  }
+  const legacyPath = path.join(directory, 'legacy-record.json');
+  fs.writeFileSync(legacyPath, JSON.stringify({
+    id: 'legacy-record',
+    turns: [{ id: 1, channel: 'you', text: 'Legacy', ts: 1 }],
+  }));
+  // Fresh mtime, no endedAt: list() shows it at the bottom, so prune must rank it there.
+  const future = new Date(Date.now() + 60000);
+  fs.utimesSync(legacyPath, future, future);
+  const saved = store.finalize({
+    turns: [{ id: 1, channel: 'you', text: 'Over the cap', ts: 99999 }],
+    enabled: true,
+    endedAt: 99999,
+  });
+  assert.equal(saved.pruned, 1);
+  assert.equal(fs.existsSync(legacyPath), false, 'the endedAt-less record is the one removed');
+  assert.ok(store.list().some((entry) => entry.endedAt === 2000), 'the oldest timed record survives');
+});
+
+test('a cleaned copy is dropped when an append at the turn cap replaces a turn', () => {
+  const directory = temporaryDirectory();
+  const store = createMeetingStore({ dir: directory });
+  const turns = Array.from({ length: MAX_RECORD_TURNS }, (_, i) => ({
+    id: i + 1, channel: 'you', text: `Turn ${i}`, ts: i,
+  }));
+  const saved = store.finalize({ turns, enabled: true, endedAt: 5000 });
+  const cleaned = store.updateCleaned(saved.id, {
+    texts: turns.map((turn) => `${turn.text} cleaned`),
+    model: 'test-model',
+    provider: 'test',
+  });
+  assert.equal(cleaned.updated, true);
+  assert.ok(store.get(saved.id).cleaned, 'the cleaned copy is stored');
+  // One more turn at the cap trims the oldest and adds the newest: same count,
+  // different content, so the old cleaned copy no longer describes the record.
+  const appended = store.finalize({
+    turns: [{ id: 999999, channel: 'them', text: 'A new last turn', ts: 999999 }],
+    recordId: saved.id,
+    enabled: true,
+    endedAt: 6000,
+  });
+  assert.equal(appended.turnCount, MAX_RECORD_TURNS);
+  assert.equal(store.get(saved.id).cleaned, null);
+  const listed = store.list().find((entry) => entry.id === saved.id);
+  assert.equal(listed.hasCleaned, false, 'the list stops advertising the stale cleaned copy');
 });
