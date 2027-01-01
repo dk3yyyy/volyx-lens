@@ -48,7 +48,9 @@ test('isValidAccelerator accepts valid keys and rejects invalid ones', () => {
 });
 
 test('isReservedAccelerator flags system shortcuts per platform', () => {
-  assert.equal(isReservedAccelerator('Control+Space', 'darwin'), true);
+  assert.equal(isReservedAccelerator('CommandOrControl+Space', 'darwin'), true);
+  assert.equal(isReservedAccelerator('Meta+Space', 'darwin'), true);
+  assert.equal(isReservedAccelerator('Control+Space', 'darwin'), false, 'Ctrl+Space is not Cmd+Space');
   assert.equal(isReservedAccelerator('Control+Alt+L', 'linux'), true);
   assert.equal(isReservedAccelerator('Control+Alt+Delete', 'win32'), true);
   assert.equal(isReservedAccelerator('Control+Space', 'linux'), false);
@@ -75,7 +77,7 @@ test('validateRemap rejects invalid, reserved, and duplicate accelerators', () =
   ];
   const invalid = validateRemap({ id: 'a', accelerator: 'Control+Escape', definitions: defs });
   assert.equal(invalid.ok, true);
-  const reserved = validateRemap({ id: 'a', accelerator: 'Control+Space', definitions: defs, platform: 'darwin' });
+  const reserved = validateRemap({ id: 'a', accelerator: 'CommandOrControl+Space', definitions: defs, platform: 'darwin' });
   assert.equal(reserved.ok, false);
   assert.match(reserved.error, /reserved/);
   const dup = validateRemap({ id: 'a', accelerator: 'Control+B', definitions: defs, platform: 'darwin' });
@@ -95,7 +97,7 @@ test('sanitizeShortcutsPatch filters invalid overrides and preserves valid ones'
   ];
   const patch = {
     assist: 'Control+Shift+Q',
-    solve: 'Control+Space',
+    solve: 'CommandOrControl+Space',
     unknown: 'Control+Z',
     quit: 'Control+Alt+Four',
   };
@@ -190,4 +192,70 @@ test('a swap still rejects the entry that collides with an untouched shortcut', 
   assert.deepEqual(valid, {}, 'quit keeps its key');
   assert.equal(invalid[0].id, 'assist');
   assert.match(invalid[0].error, /already in use/);
+});
+
+test('conflict detection treats CommandOrControl as the platform primary modifier', () => {
+  const winDefs = [
+    { id: 'a', accelerator: 'CommandOrControl+Shift+C' },
+    { id: 'b', accelerator: 'Control+Shift+C' },
+  ];
+  assert.ok(findConflicts(winDefs, 'win32').some((conflict) => conflict.kind === 'duplicate'
+    && conflict.ids.includes('a') && conflict.ids.includes('b')), 'Ctrl and CommandOrControl collide on Windows/Linux');
+
+  const macDefs = [
+    { id: 'a', accelerator: 'CommandOrControl+Shift+C' },
+    { id: 'b', accelerator: 'Meta+Shift+C' },
+  ];
+  assert.ok(findConflicts(macDefs, 'darwin').some((conflict) => conflict.kind === 'duplicate'));
+  assert.equal(findConflicts([
+    { id: 'a', accelerator: 'CommandOrControl+Shift+C' },
+    { id: 'b', accelerator: 'Control+Shift+C' },
+  ], 'darwin').some((conflict) => conflict.kind === 'duplicate'), false, 'Ctrl+Shift+C is not Cmd+Shift+C on macOS');
+
+  const validation = validateRemap({
+    id: 'b',
+    accelerator: 'Control+Shift+C',
+    definitions: [
+      { id: 'a', accelerator: 'CommandOrControl+Shift+C' },
+      { id: 'b', accelerator: 'CommandOrControl+Shift+X' },
+    ],
+    platform: 'win32',
+  });
+  assert.equal(validation.ok, false);
+  assert.match(validation.error, /already in use/i);
+
+  const sanitized = sanitizeShortcutsPatch({
+    patch: { b: 'Control+Shift+C' },
+    defaultDefinitions: [
+      { id: 'a', accelerator: 'CommandOrControl+Shift+C' },
+      { id: 'b', accelerator: 'CommandOrControl+Shift+X' },
+    ],
+    platform: 'win32',
+  });
+  assert.deepEqual(sanitized.valid, {});
+  assert.equal(sanitized.invalid[0].id, 'b');
+});
+
+test('a shortcut freed by another override validates against current bindings', () => {
+  const current = [
+    { id: 'task-context', accelerator: 'Control+Shift+Z' },
+    { id: 'solve', accelerator: 'Control+Shift+H' },
+  ];
+  const allowed = validateRemap({
+    id: 'solve',
+    accelerator: 'Control+Shift+C',
+    definitions: current,
+    platform: 'win32',
+  });
+  assert.equal(allowed.ok, true, 'Ctrl+Shift+C is free once Add screen moved away from it');
+  const stale = validateRemap({
+    id: 'solve',
+    accelerator: 'Control+Shift+C',
+    definitions: [
+      { id: 'task-context', accelerator: 'CommandOrControl+Shift+C' },
+      { id: 'solve', accelerator: 'Control+Shift+H' },
+    ],
+    platform: 'win32',
+  });
+  assert.equal(stale.ok, false, 'the old default would still block it');
 });

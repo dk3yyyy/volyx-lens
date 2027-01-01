@@ -93,34 +93,25 @@ function canonicalizeAccelerator(accelerator) {
   return normalizeAccelerator(accelerator);
 }
 
-function isReservedAccelerator(accelerator, platform = 'darwin') {
+// CommandOrControl is the OS primary modifier: Control on Windows/Linux, Command
+// (Meta) on macOS. Two accelerators that differ only by that spelling are the
+// same physical key and must compare equal for conflicts and reservations.
+function canonicalAcceleratorFor(accelerator, platform = 'darwin') {
   const normalized = normalizeAccelerator(accelerator);
+  if (!normalized) return null;
+  const primary = platform === 'darwin' ? 'Meta' : 'Control';
+  const parts = normalized.split('+');
+  const key = parts.pop();
+  const modifiers = [...new Set(parts.map((mod) => (mod === 'CommandOrControl' ? primary : mod)))];
+  const ordered = MODIFIER_ORDER.filter((mod) => modifiers.includes(mod));
+  return [...ordered, key].join('+');
+}
+
+function isReservedAccelerator(accelerator, platform = 'darwin') {
+  const normalized = canonicalAcceleratorFor(accelerator, platform);
   if (!normalized) return true;
   const reserved = SYSTEM_RESERVED[platform] || [];
-  const normalizedParts = normalized.split('+');
-  return reserved.some((entry) => {
-    const entryNorm = normalizeAccelerator(entry);
-    if (!entryNorm) return false;
-    const entryParts = entryNorm.split('+');
-    if (entryParts.length !== normalizedParts.length) return false;
-    const entryKey = entryParts[entryParts.length - 1];
-    const normKey = normalizedParts[normalizedParts.length - 1];
-    if (entryKey !== normKey) return false;
-    const entryMods = new Set(entryParts.slice(0, -1));
-    const normMods = new Set(normalizedParts.slice(0, -1));
-    for (const mod of normMods) {
-      if (mod === 'Control' || mod === 'Meta' || mod === 'CommandOrControl') {
-        const hasPrimary = [...entryMods].some((m) => m === 'CommandOrControl' || m === 'Control' || m === 'Meta');
-        if (!hasPrimary) return false;
-        entryMods.delete([...entryMods].find((m) => m === 'CommandOrControl' || m === 'Control' || m === 'Meta'));
-      } else if (!entryMods.has(mod)) {
-        return false;
-      } else {
-        entryMods.delete(mod);
-      }
-    }
-    return true;
-  });
+  return reserved.some((entry) => canonicalAcceleratorFor(entry, platform) === normalized);
 }
 
 // Detects conflicts among a set of shortcut definitions. Returns a map of
@@ -129,7 +120,7 @@ function isReservedAccelerator(accelerator, platform = 'darwin') {
 function findConflicts(definitions, platform = 'darwin') {
   const byAccelerator = new Map();
   for (const def of definitions) {
-    const normalized = normalizeAccelerator(def.accelerator);
+    const normalized = canonicalAcceleratorFor(def.accelerator, platform);
     if (!normalized) continue;
     if (!byAccelerator.has(normalized)) byAccelerator.set(normalized, []);
     byAccelerator.get(normalized).push(def.id);
@@ -236,6 +227,7 @@ function applyShortcuts({ defaultDefinitions = [], overrides = {} }) {
 
 module.exports = {
   normalizeAccelerator,
+  canonicalAcceleratorFor,
   eventToAccelerator,
   isValidAccelerator,
   isReservedAccelerator,

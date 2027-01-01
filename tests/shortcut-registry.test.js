@@ -67,3 +67,108 @@ test('retry leaves healthy shortcuts registered and retries only unavailable or 
 test('shortcut registry validates its global shortcut adapter', () => {
   assert.throws(() => createShortcutRegistry({ globalShortcut: {}, platform: 'darwin', definitions: [] }), /globalShortcut adapter/);
 });
+
+function trackingAdapter() {
+  const registered = new Map();
+  return {
+    registered,
+    register(accelerator, handler) {
+      if (registered.has(accelerator)) return false;
+      registered.set(accelerator, handler);
+      return true;
+    },
+    unregister(accelerator) { registered.delete(accelerator); },
+    isRegistered(accelerator) { return registered.has(accelerator); },
+  };
+}
+
+test('a custom shortcut is displayed with its own accelerator and restore-default releases the old one', () => {
+  const adapter = trackingAdapter();
+  const registry = createShortcutRegistry({ globalShortcut: adapter, platform: 'darwin', definitions: definitions() });
+  registry.register();
+  const remapped = registry.remap('assist', 'Meta+Shift+A');
+  assert.equal(remapped.ok, true);
+  assert.equal(remapped.registered, true);
+  const custom = registry.status().find((entry) => entry.id === 'assist');
+  assert.equal(custom.accelerator, 'Meta+Shift+A');
+  assert.equal(custom.displayAccelerator, '⌘⇧A', 'the UI must show the binding that is actually active');
+  assert.equal(custom.isCustom, true);
+  assert.equal(adapter.registered.has('CommandOrControl+Return'), false);
+  assert.equal(adapter.registered.has('Meta+Shift+A'), true);
+
+  const restored = registry.remap('assist', null);
+  assert.equal(restored.ok, true);
+  assert.equal(restored.registered, true);
+  assert.equal(adapter.registered.has('Meta+Shift+A'), false, 'the custom global hotkey must be unregistered');
+  assert.equal(adapter.registered.has('CommandOrControl+Return'), true);
+  const reset = registry.status().find((entry) => entry.id === 'assist');
+  assert.equal(reset.displayAccelerator, '⌘↵');
+  assert.equal(reset.isCustom, false);
+});
+
+test('a refused registration restores the previous binding instead of leaving the shortcut dead', () => {
+  const adapter = trackingAdapter();
+  const register = adapter.register.bind(adapter);
+  adapter.register = (accelerator, handler) => (accelerator === 'Meta+Shift+A' ? false : register(accelerator, handler));
+  const registry = createShortcutRegistry({ globalShortcut: adapter, platform: 'darwin', definitions: definitions() });
+  registry.register();
+
+  const result = registry.remap('assist', 'Meta+Shift+A');
+  assert.equal(result.ok, false);
+  assert.match(result.error, /unavailable/i);
+  assert.equal(adapter.registered.has('CommandOrControl+Return'), true, 'the old accelerator is registered again');
+  assert.equal(adapter.registered.has('Meta+Shift+A'), false);
+  const status = registry.status().find((entry) => entry.id === 'assist');
+  assert.equal(status.accelerator, 'CommandOrControl+Return');
+  assert.equal(status.registered, true);
+  assert.equal(status.isCustom, false);
+});
+
+test('a saved custom shortcut stays the binding while another app owns it and registers on retry', () => {
+  const adapter = trackingAdapter();
+  const register = adapter.register.bind(adapter);
+  let busy = true;
+  adapter.register = (accelerator, handler) => (busy && accelerator === 'Meta+Shift+A' ? false : register(accelerator, handler));
+  const registry = createShortcutRegistry({ globalShortcut: adapter, platform: 'darwin', definitions: definitions() });
+
+  registry.loadOverrides({ assist: 'Meta+Shift+A' });
+  registry.register();
+  let status = registry.status().find((entry) => entry.id === 'assist');
+  assert.equal(status.accelerator, 'Meta+Shift+A', 'the saved custom binding is kept');
+  assert.equal(status.isCustom, true);
+  assert.equal(status.registered, false);
+  assert.equal(adapter.registered.has('CommandOrControl+Return'), false, 'the default is not substituted');
+
+  busy = false;
+  registry.register();
+  status = registry.status().find((entry) => entry.id === 'assist');
+  assert.equal(status.registered, true, 'retry registers the saved custom binding once it is free');
+  assert.equal(adapter.registered.has('Meta+Shift+A'), true);
+});
+
+test('currentDefinitions reports the active bindings for remap validation', () => {
+  const adapter = trackingAdapter();
+  const registry = createShortcutRegistry({ globalShortcut: adapter, platform: 'win32', definitions: definitions() });
+  registry.register();
+  registry.remap('capture', 'Control+Shift+Z');
+  const current = registry.currentDefinitions();
+  assert.equal(current.find((entry) => entry.id === 'capture').accelerator, 'Control+Shift+Z');
+  assert.equal(current.find((entry) => entry.id === 'assist').accelerator, 'CommandOrControl+Return');
+});
+
+test('restoring a default is refused when another override now owns that key', () => {
+  const registered = new Set();
+  const adapter = {
+    register(accelerator) { registered.add(accelerator); return true; },
+    isRegistered(accelerator) { return registered.has(accelerator); },
+  };
+  const registry = createShortcutRegistry({ globalShortcut: adapter, platform: 'darwin', definitions: definitions() });
+  registry.register();
+  assert.equal(registry.remap('assist', 'CommandOrControl+K').ok, true);
+  assert.equal(registry.remap('solve', 'CommandOrControl+Return').ok, true, 'the freed default can be reassigned');
+
+  const restore = registry.remap('assist', null);
+  assert.equal(restore.ok, false);
+  assert.match(restore.error, /already in use by Solve screen/);
+  assert.deepEqual(registry.getOverrides(), { assist: 'CommandOrControl+K', solve: 'CommandOrControl+Return' });
+});

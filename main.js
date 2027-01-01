@@ -4769,7 +4769,14 @@ handleTrusted('shortcuts:reset', () => {
 handleTrusted('shortcuts:validate', (_event, payload = {}) => {
   const { accelerator } = payload;
   const { validateRemap } = require('./src/shortcut-validator');
-  return validateRemap({ id: payload.id, accelerator, definitions: DEFAULT_SHORTCUT_DEFS, platform: process.platform });
+  // Validate against the bindings that are actually active, not the defaults:
+  // an accelerator freed by moving another shortcut must be assignable.
+  return validateRemap({
+    id: payload.id,
+    accelerator,
+    definitions: shortcutRegistry.currentDefinitions(),
+    platform: process.platform,
+  });
 });
 handleTrusted('update:get-state', () => updateManager.getState());
 handleTrusted('update:check', () => updateManager.check());
@@ -4993,9 +5000,9 @@ function registerShortcuts() { return shortcutRegistry.register(); }
 
 function applyShortcutOverrides(overrides = {}) {
   const valid = sanitizeShortcutsPatch({ patch: overrides, defaultDefinitions: DEFAULT_SHORTCUT_DEFS, platform: process.platform });
-  for (const [id, accelerator] of Object.entries(valid.valid)) {
-    shortcutRegistry.remap(id, accelerator);
-  }
+  // Keep saved bindings even when the OS currently refuses them; the following
+  // registerShortcuts() and later retries will attempt them again.
+  shortcutRegistry.loadOverrides(valid.valid);
   return valid;
 }
 
