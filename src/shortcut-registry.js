@@ -1,5 +1,27 @@
 const { validateRemap, normalizeAccelerator } = require('./shortcut-validator');
 
+const MAC_MODIFIER_LABELS = Object.freeze({
+  CommandOrControl: '⌘', Command: '⌘', Cmd: '⌘', Meta: '⌘', Control: '⌃', Alt: '⌥', Option: '⌥', Shift: '⇧', Super: '⌘',
+});
+const MAC_KEY_LABELS = Object.freeze({
+  Return: '↵', Enter: '↵', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→',
+  Backspace: '⌫', Delete: '⌦', Escape: '⎋', Tab: '⇥',
+});
+const OTHER_MODIFIER_LABELS = Object.freeze({
+  CommandOrControl: 'Ctrl', Control: 'Ctrl', Command: 'Meta', Cmd: 'Meta', Meta: 'Meta', Alt: 'Alt', Option: 'Alt', Shift: 'Shift', Super: 'Super',
+});
+const OTHER_KEY_LABELS = Object.freeze({ Return: 'Enter' });
+
+function formatDisplayAccelerator(accelerator, platform) {
+  const parts = String(accelerator || '').split('+').filter(Boolean);
+  if (!parts.length) return '';
+  const key = parts.pop();
+  if (platform === 'darwin') {
+    return parts.map((mod) => MAC_MODIFIER_LABELS[mod] || mod).join('') + (MAC_KEY_LABELS[key] || key);
+  }
+  return [...parts.map((mod) => OTHER_MODIFIER_LABELS[mod] || mod), OTHER_KEY_LABELS[key] || key].join('+');
+}
+
 function createShortcutRegistry({ globalShortcut, platform, definitions, onRegister, onUnregister }) {
   if (!globalShortcut || typeof globalShortcut.register !== 'function' || typeof globalShortcut.isRegistered !== 'function') {
     throw new Error('A globalShortcut adapter is required.');
@@ -27,7 +49,9 @@ function createShortcutRegistry({ globalShortcut, platform, definitions, onRegis
       return {
         id: entry.id,
         accelerator,
-        displayAccelerator: platform === 'darwin' ? entry.mac : entry.other,
+        displayAccelerator: overrides.has(entry.id)
+          ? formatDisplayAccelerator(accelerator, platform)
+          : (platform === 'darwin' ? entry.mac : entry.other),
         feature: entry.feature,
         fallback: entry.fallback,
         registered,
@@ -58,17 +82,29 @@ function createShortcutRegistry({ globalShortcut, platform, definitions, onRegis
   function remap(id, newAccelerator) {
     const entry = entries.find((e) => e.id === id);
     if (!entry) return { ok: false, error: `Unknown shortcut "${id}".` };
+    const prevAccel = currentAccelerator(entry);
+    const hadOverride = overrides.has(id);
+    const previousOverride = overrides.get(id);
+    const wasRegistered = attempts.get(entry.id) === true;
     if (newAccelerator === null) {
+      // Release the accelerator that was actually bound. Forgetting to
+      // unregister it left a ghost global hotkey after "restore default".
+      if (wasRegistered) {
+        try { globalShortcut.unregister(prevAccel); } catch {}
+      }
       overrides.delete(id);
       attempts.set(entry.id, false);
-      try { globalShortcut.register(entry.accelerator, entry.handler); attempts.set(entry.id, true); } catch {}
-      return {ok: true, accelerator: entry.accelerator};
+      let registered = false;
+      try { registered = globalShortcut.register(entry.accelerator, entry.handler) === true; } catch { registered = false; }
+      attempts.set(entry.id, registered);
+      if (registered && typeof onRegister === 'function') onRegister(entry);
+      if (!registered && typeof onUnregister === 'function') onUnregister(entry);
+      return { ok: true, accelerator: entry.accelerator, registered };
     }
     const result = validateRemap({ id, accelerator: newAccelerator, definitions: entries.map((e) => ({ ...e, accelerator: currentAccelerator(e) })), platform });
     if (!result.ok) return result;
-    const prevAccel = currentAccelerator(entry);
     overrides.set(id, result.accelerator);
-    if (attempts.get(entry.id) === true) {
+    if (wasRegistered) {
       try { globalShortcut.unregister(prevAccel); } catch {}
     }
     attempts.set(entry.id, false);
@@ -76,7 +112,20 @@ function createShortcutRegistry({ globalShortcut, platform, definitions, onRegis
     try { registered = globalShortcut.register(result.accelerator, entry.handler) === true; }
     catch { registered = false; }
     attempts.set(entry.id, registered);
-    if (registered && typeof onRegister === 'function') onRegister(entry);
+    if (!registered) {
+      // The OS refused the new binding. Restore the previous one instead of
+      // leaving the shortcut dead and persisting a broken override.
+      if (hadOverride) overrides.set(id, previousOverride);
+      else overrides.delete(id);
+      let restored = false;
+      if (wasRegistered) {
+        try { restored = globalShortcut.register(prevAccel, entry.handler) === true; } catch { restored = false; }
+      }
+      attempts.set(entry.id, restored);
+      if (restored && typeof onRegister === 'function') onRegister(entry);
+      return { ok: false, error: 'That shortcut is unavailable on this system.', accelerator: result.accelerator, conflicts: [], registered: false };
+    }
+    if (typeof onRegister === 'function') onRegister(entry);
     return { ok: true, accelerator: result.accelerator, registered };
   }
 
@@ -95,7 +144,25 @@ function createShortcutRegistry({ globalShortcut, platform, definitions, onRegis
     return Object.fromEntries(overrides);
   }
 
-  return Object.freeze({ register, status, remap, reset, getOverrides });
+  // Load persisted user overrides without registering or rolling them back.
+  // Startup uses this before register(): a custom key temporarily owned by
+  // another application stays the user's saved binding and retries keep trying
+  // it, instead of silently reverting to the default.
+  function loadOverrides(patch = {}) {
+    for (const entry of entries) {
+      const accelerator = patch[entry.id];
+      if (typeof accelerator === 'string' && accelerator.trim()) overrides.set(entry.id, accelerator);
+      else overrides.delete(entry.id);
+    }
+    return getOverrides();
+  }
+
+  // Current bindings (overrides applied), for conflict validation of a remap.
+  function currentDefinitions() {
+    return entries.map((entry) => ({ ...entry, accelerator: currentAccelerator(entry) }));
+  }
+
+  return Object.freeze({ register, status, remap, reset, getOverrides, loadOverrides, currentDefinitions });
 }
 
 module.exports = { createShortcutRegistry };

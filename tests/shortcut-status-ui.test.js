@@ -53,3 +53,8 @@ test('closing Settings cancels an armed rebind, including one waiting on validat
   assert.match(handler, /shortcutsValidate\(id, raw\)/);
   assert.match(handler, /shortcutsSet\(id, raw\)/);
 });
+
+test('saved shortcut overrides are loaded without rollback and validated against current bindings', () => {
+  assert.match(main, /shortcutRegistry\.loadOverrides\(valid\.valid\)/);
+  assert.match(main, /definitions: shortcutRegistry\.currentDefinitions\(\)/);
+});
