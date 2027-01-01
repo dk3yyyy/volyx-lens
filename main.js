@@ -3835,7 +3835,10 @@ async function recapMeetingRecord(id, options = {}) {
     if (controller.signal.aborted) return { ok: false, code: 'canceled' };
     // The recap path used to let raw provider text reach the renderer, which
     // can echo request bodies. Route it through the same sanitizer as answers.
-    return { ok: false, code: 'error', message: sanitizeProviderError(error, { providerLabel: llm.label || settings.provider }) };
+    return { ok: false, code: 'error', message: sanitizeProviderError(error, {
+      providerLabel: llm.label || settings.provider,
+      timedOut: Boolean(error && error.timedOut),
+    }) };
   } finally {
     if (activeHistoryJob === job) activeHistoryJob = null;
   }
@@ -3990,7 +3993,10 @@ async function cleanMeetingTranscript(id, options = {}) {
     };
   } catch (error) {
     if (controller.signal.aborted) return { ok: false, code: 'canceled' };
-    return { ok: false, code: 'error', message: sanitizeProviderError(error, { providerLabel }) };
+    return { ok: false, code: 'error', message: sanitizeProviderError(error, {
+      providerLabel,
+      timedOut: Boolean(error && error.timedOut),
+    }) };
   } finally {
     if (activeHistoryJob === job) activeHistoryJob = null;
   }
