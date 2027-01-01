@@ -213,10 +213,11 @@ test('dependency closure fails clearly on unresolved or failed ldd output', () =
   }), /Could not list libraries/);
 });
 
-function validManifest({ leptonicaSoname = 'liblept.so.5' } = {}) {
+function validManifest({ leptonicaSoname = 'liblept.so.5', tesseractSoname = 'libtesseract.so.5' } = {}) {
   const file = (relative, role, extra = {}) => ({ path: relative, sha256: 'a'.repeat(64), role, ...extra });
   const packageLicense = (packageName, commonLicenses = []) => file(`licenses/${packageName}.txt`, 'license', { packages: [packageName], commonLicenses });
   const leptonicaPackage = leptonicaSoname === 'libleptonica.so.6' ? 'libleptonica6' : 'liblept5';
+  const tesseractPackage = tesseractSoname === 'libtesseract.so.4' ? 'libtesseract4' : 'libtesseract5';
   return {
     schemaVersion: 1,
     engine: 'tesseract',
@@ -225,13 +226,13 @@ function validManifest({ leptonicaSoname = 'liblept.so.5' } = {}) {
     arch: 'x64',
     files: [
       file('tesseract', 'binary', { packages: ['tesseract-ocr'] }),
-      file('lib/libtesseract.so.5', 'library', { soname: 'libtesseract.so.5', packages: ['libtesseract5'] }),
+      file(`lib/${tesseractSoname}`, 'library', { soname: tesseractSoname, packages: [tesseractPackage] }),
       file(`lib/${leptonicaSoname}`, 'library', { soname: leptonicaSoname, packages: [leptonicaPackage] }),
       file('lib/libstdc++.so.6', 'library', { soname: 'libstdc++.so.6', packages: ['libstdc++6'] }),
       file('tessdata/eng.traineddata', 'tessdata', { packages: ['tesseract-ocr'] }),
       packageLicense('tesseract-ocr', ['Apache-2.0']),
       packageLicense(leptonicaPackage),
-      packageLicense('libtesseract5'),
+      packageLicense(tesseractPackage),
       packageLicense('libstdc++6'),
       file('licenses/common-licenses/Apache-2.0.txt', 'license', { commonLicense: 'Apache-2.0', commonLicenses: [] }),
     ],
@@ -249,6 +250,40 @@ test('manifest validation accepts legacy Leptonica 5 or Ubuntu 26.04 Leptonica 6
   const missingBoth = validManifest();
   missingBoth.files = missingBoth.files.filter((file) => file.path !== 'lib/liblept.so.5' && file.path !== 'licenses/liblept5.txt');
   assert.throws(() => validateManifest(missingBoth, { arch: 'x64' }), /Leptonica.*liblept\.so\.5.*libleptonica\.so\.6/);
+});
+
+test('manifest validation accepts Tesseract 4 libraries for Ubuntu 22.04 release builds', () => {
+  for (const [soname, packageName] of [['libtesseract.so.5', 'libtesseract5'], ['libtesseract.so.4', 'libtesseract4']]) {
+    const manifest = validManifest({ tesseractSoname: soname });
+    assert.deepEqual(manifest.files.find((file) => file.path === `lib/${soname}`).packages, [packageName]);
+    assert.equal(validateManifest(manifest, { arch: 'x64' }), undefined);
+  }
+  const missingBoth = validManifest();
+  missingBoth.files = missingBoth.files.filter((file) =>
+    file.path !== 'lib/libtesseract.so.5' && file.path !== 'licenses/libtesseract5.txt');
+  assert.throws(() => validateManifest(missingBoth, { arch: 'x64' }), /Tesseract.*libtesseract\.so\.5.*libtesseract\.so\.4/i);
+});
+
+test('dependency closure accepts the Tesseract 4 soname and requires one of the supported libraries', () => {
+  const outputs = new Map([
+    ['/usr/bin/tesseract', 'libtesseract.so.4 => /usr/lib/libtesseract.so.4 (0x1)\nliblept.so.5 => /usr/lib/liblept.so.5 (0x2)'],
+    ['/usr/lib/libtesseract.so.4', 'liblept.so.5 => /usr/lib/liblept.so.5 (0x2)'],
+    ['/usr/lib/liblept.so.5', 'libc.so.6 => /lib/libc.so.6 (0x3)'],
+  ]);
+  const closure = resolveLibraryClosure('/usr/bin/tesseract', {
+    lddRunner: (file) => ({ status: 0, stdout: outputs.get(file) || '', stderr: '' }),
+  });
+  assert.ok(closure.some((library) => library.soname === 'libtesseract.so.4'));
+  assert.ok(closure.some((library) => library.soname === 'liblept.so.5'));
+  assert.throws(() => resolveLibraryClosure('/usr/bin/tesseract', {
+    lddRunner: (file) => ({
+      status: 0,
+      stdout: file === '/usr/bin/tesseract'
+        ? 'liblept.so.5 => /usr/lib/liblept.so.5 (0x2)'
+        : 'libc.so.6 => /lib/libc.so.6 (0x3)',
+      stderr: '',
+    }),
+  }), /Tesseract.*libtesseract\.so\.5.*libtesseract\.so\.4/i);
 });
 
 test('manifest validation requires the exact schema, target, roles and safe file paths', () => {
