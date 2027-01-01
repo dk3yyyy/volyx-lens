@@ -3519,6 +3519,10 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
   }
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', refreshAudioDevices);
   function hideSettingsAndRestoreFocus() {
+    // An armed shortcut rebind holds a capture-phase keydown listener that
+    // calls preventDefault/stopPropagation on every key. Closing the dialog
+    // must release it, or the next keystrokes anywhere in the app disappear.
+    cancelRebind();
     scrim.classList.add('hidden');
     volyxLens.setModalState(false);
     const target = settingsPreviousFocus && settingsPreviousFocus.isConnected ? settingsPreviousFocus : $('#more-btn');
