@@ -51,12 +51,27 @@ const PROVIDERS = Object.freeze({
     label: 'OpenRouter',
     models: { fast: 'meta-llama/llama-3.1-8b-instruct', smart: 'openai/gpt-4o' },
     supportsVision: true,
+    // The fast default is text-only. Only ids known to accept images may be
+    // sent screenshots; a trailing * matches a model family prefix.
+    visionModels: [
+      'openai/gpt-4o*', 'openai/gpt-4.1*', 'openai/gpt-5*', 'openai/o1*', 'openai/o3*', 'openai/o4*',
+      'anthropic/claude-3*', 'anthropic/claude-4*', 'anthropic/claude-sonnet-*', 'anthropic/claude-opus-*', 'anthropic/claude-haiku-*',
+      'google/gemini-*', 'google/gemma-3*', 'google/gemma-4*',
+      'meta-llama/llama-3.2-11b-vision*', 'meta-llama/llama-3.2-90b-vision*', 'meta-llama/llama-4*',
+      'qwen/qwen2.5-vl*', 'qwen/qwen2.5vl*', 'qwen/qwen3-vl*', 'mistralai/pixtral*',
+    ],
     baseURL: 'https://openrouter.ai/api/v1',
   },
   ollama: {
     label: 'Ollama',
     models: { fast: 'llama3.2', smart: 'llama3.3' },
     supportsVision: true,
+    // Both shipped defaults (llama3.2 / llama3.3) are text-only; Ollama serves
+    // vision models under separate ids.
+    visionModels: [
+      'llama3.2-vision*', 'llava*', 'bakllava*', 'minicpm-v*', 'gemma3*', 'gemma4*',
+      'qwen2.5-vl*', 'qwen2.5vl*', 'qwen3-vl*', 'granite3.2-vision*', 'moondream*',
+    ],
     requiresKey: false,
     baseURL: 'http://localhost:11434/v1',
   },
@@ -305,7 +320,11 @@ function modelSupportsVision(definition, model) {
   const allowed = definition.visionModels;
   if (!Array.isArray(allowed) || allowed.length === 0) return true;
   const name = String(model || '').trim().toLowerCase();
-  return allowed.some((entry) => String(entry).toLowerCase() === name);
+  return allowed.some((entry) => {
+    const pattern = String(entry).toLowerCase();
+    if (pattern.endsWith('*')) return name.startsWith(pattern.slice(0, -1));
+    return pattern === name;
+  });
 }
 
 function migrateModelId(provider, model, tier) {

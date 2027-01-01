@@ -164,7 +164,7 @@ test('Groq uses its OpenAI-compatible endpoint and is marked text-only', () => {
   assert.equal(resolveProvider(settings).model, 'llama-3.3-70b-versatile');
 });
 
-test('OpenRouter uses its OpenAI-compatible endpoint and is vision-capable', () => {
+test('OpenRouter uses its OpenAI-compatible endpoint and only vision models accept screenshots', () => {
   const settings = getDefaultSettings();
   settings.provider = 'openrouter';
   settings.apiKeys.openrouter = 'test-key';
@@ -173,10 +173,12 @@ test('OpenRouter uses its OpenAI-compatible endpoint and is vision-capable', () 
   assert.equal(resolved.ready, true);
   assert.equal(resolved.baseURL, 'https://openrouter.ai/api/v1');
   assert.equal(resolved.model, 'meta-llama/llama-3.1-8b-instruct');
-  assert.equal(resolved.supportsVision, true);
+  assert.equal(resolved.supportsVision, false, 'the default fast model is text-only');
 
   settings.smart = true;
-  assert.equal(resolveProvider(settings).model, 'openai/gpt-4o');
+  const smart = resolveProvider(settings);
+  assert.equal(smart.model, 'openai/gpt-4o');
+  assert.equal(smart.supportsVision, true);
 });
 
 test('Ollama resolves ready without any API key against its local endpoint', () => {
@@ -187,10 +189,16 @@ test('Ollama resolves ready without any API key against its local endpoint', () 
   assert.equal(resolved.ready, true);
   assert.equal(resolved.baseURL, 'http://localhost:11434/v1');
   assert.equal(resolved.model, 'llama3.2');
-  assert.equal(resolved.supportsVision, true);
+  assert.equal(resolved.supportsVision, false, 'llama3.2 is text-only');
 
   settings.smart = true;
-  assert.equal(resolveProvider(settings).model, 'llama3.3');
+  const smart = resolveProvider(settings);
+  assert.equal(smart.model, 'llama3.3');
+  assert.equal(smart.supportsVision, false, 'llama3.3 is text-only');
+
+  settings.smart = false;
+  settings.models.ollama.fast = 'llama3.2-vision:11b';
+  assert.equal(resolveProvider(settings).supportsVision, true, 'Ollama vision ids are matched by family');
 });
 
 test('Ollama still requires a model name before it is ready', () => {
