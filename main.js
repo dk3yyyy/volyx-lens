@@ -3910,6 +3910,9 @@ async function cleanMeetingTranscript(id, options = {}) {
       await streamWithFallback({
         llm,
         fallback: selection.fallback,
+        // Without a per-attempt deadline a stalled primary never hands over to
+        // the fallback and activeHistoryJob stays set, blocking notes/answers.
+        perAttemptTimeoutMs: FEATURE_REQUEST_TIMEOUT_MS,
         params: {
           system,
           turns: [{ role: 'user', text: buildCleanPrompt(batch) }],

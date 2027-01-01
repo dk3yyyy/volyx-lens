@@ -271,3 +271,13 @@ test('an unmarked commentary line fails the batch instead of becoming speech', (
   assert.equal(result.reason, 'marker_mismatch');
   assert.equal(result.accepted.size, 0);
 });
+
+test('the cleanup model call carries a per-attempt deadline so fallback can fire', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const call = main.indexOf('buildCleanPrompt(batch)');
+  assert.ok(call > 0, 'the cleanup batch call is present');
+  const window = main.slice(Math.max(0, call - 700), call + 700);
+  assert.match(window, /perAttemptTimeoutMs: FEATURE_REQUEST_TIMEOUT_MS/, 'cleanup bounds each provider attempt');
+});
