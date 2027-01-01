@@ -27,7 +27,10 @@ function clampLocalLanguage(requested, model) {
 }
 
 let sidecar = null; // lazily initialized, fully-started WhisperSidecar instance
+let sidecarModelId = null; // model the running singleton actually loaded
 let starting = null; // in-flight startup promise shared by concurrent requests
+let startingModelId = null; // model that the in-flight startup was requested for
+let startingInstance = null; // instance whose start() is still in flight
 let generation = 0; // bumped on reset to invalidate in-flight startups
 
 // Sidecar mode is strictly opt-in via VOLYX_LENS_WHISPER_SIDECAR env var
@@ -90,25 +93,56 @@ function resolveTranscriptionMode(settings, {
 // instance. A published instance whose child has exited (running is false) is
 // replaced here on the next request.
 async function startSidecar(modelId, language, factory) {
-  if (!sidecar || !sidecar.running) {
-    if (!starting) {
+  // A sidecar is model-specific. Reusing a running instance after the user
+  // changes the model would silently transcribe with the old model.
+  if (sidecar && (!sidecar.running || sidecarModelId !== modelId)) {
+    if (typeof sidecar.stop === 'function') sidecar.stop().catch(() => {});
+    sidecar = null;
+    sidecarModelId = null;
+  }
+  if (!sidecar) {
+    if (!starting || startingModelId !== modelId) {
+      if (starting) resetSidecar(); // invalidate a startup for a different model
       const instance = factory(modelId, language);
+      startingInstance = instance;
+      const requestedModelId = modelId;
       const requestedGeneration = generation;
-      starting = instance.start().then(() => {
+      let startup;
+      startup = instance.start().then(() => {
         // If a reset happened while this startup was pending, do not publish the
         // now-stale worker; stop it so it does not overlap a replacement.
         if (requestedGeneration !== generation) {
-          if (typeof instance.stop === 'function') instance.stop().catch(() => {});
-          starting = null;
+          // resetSidecar() already stopped an in-flight instance; stop it here
+          // only if it is still tracked as this startup's own instance.
+          if (startingInstance === instance) {
+            startingInstance = null;
+            if (typeof instance.stop === 'function') instance.stop().catch(() => {});
+          }
           throw new Error('sidecar reset during startup');
         }
         sidecar = instance;
-        starting = null;
+        sidecarModelId = requestedModelId;
+        if (startingInstance === instance) startingInstance = null;
+        if (starting === startup) {
+          starting = null;
+          startingModelId = null;
+        }
         return instance;
       }).catch((error) => {
-        starting = null;
+        if (startingInstance === instance) startingInstance = null;
+        // Only the startup that currently owns the slot may clear it. A stale
+        // reset must never wipe a newer startup and allow a third instance.
+        if (starting === startup) {
+          starting = null;
+          startingModelId = null;
+        }
         throw error;
       });
+      starting = startup;
+      startingModelId = modelId;
+      // A reset can abandon this startup while no caller awaits it anymore;
+      // keep that rejection from surfacing as an unhandled promise rejection.
+      startup.catch(() => {});
     }
     await starting;
   }
@@ -152,7 +186,15 @@ function resetSidecar() {
     if (typeof sidecar.stop === 'function') sidecar.stop().catch(() => {});
     sidecar = null;
   }
+  sidecarModelId = null;
+  // Stop a startup that is still loading its model instead of waiting for it
+  // to finish; a replacement must not compete with the old model load.
+  if (startingInstance && typeof startingInstance.stop === 'function') {
+    startingInstance.stop().catch(() => {});
+  }
+  startingInstance = null;
   starting = null;
+  startingModelId = null;
 }
 
 async function transcribeOpenAI(apiKey, wav, model, prompt = '', baseURL) {
