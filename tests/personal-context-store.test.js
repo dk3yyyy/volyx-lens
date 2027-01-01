@@ -86,3 +86,20 @@ test('an encrypted personal context survives the keyring disappearing mid-sessio
   assert.equal(reopened.getSummary().locked, false);
   assert.equal(reopened.getEnabledDocuments()[0].text, 'Private employment history');
 });
+
+test('a keyring drop mid-session refuses the change without mutating the visible summary', () => {
+  const directory = temporaryDirectory();
+  const storage = secureStorage();
+  const store = createPersonalContextStore({ userDataPath: directory, safeStorage: storage });
+  store.importDocument('resume', { name: 'resume.txt', text: 'Private employment history' });
+  storage.isEncryptionAvailable = () => false;
+
+  assert.throws(() => store.importDocument('jobDescription', { name: 'jd.txt', text: 'New role text' }), /locked/i);
+  assert.throws(() => store.setEnabled('resume', false), /locked/i);
+  const summary = store.getSummary();
+  assert.equal(summary.locked, true);
+  assert.equal(summary.documents.resume.present, true);
+  assert.equal(summary.documents.resume.enabled, true, 'the rejected enable change is not reported');
+  assert.equal(summary.documents.jobDescription.present, false, 'the rejected document is not reported as present');
+  assert.equal(summary.documents.resume.name, 'resume.txt', 'the earlier document is still what the summary shows');
+});
