@@ -242,3 +242,21 @@ test('a spawn failure rejects start with whisper_spawn_failed instead of throwin
   await assert.rejects(starting, (error) => error.code === 'whisper_spawn_failed' && /ENOENT/.test(error.message));
   assert.equal(session.running, false);
 });
+
+test('start probes /health and keeps polling while it answers 503', async () => {
+  const urls = [];
+  let calls = 0;
+  const session = new WhisperServerSession(sessionOptions({
+    fetchImpl: async (url) => {
+      urls.push(url);
+      calls += 1;
+      if (calls === 1) return { ok: false, status: 503 };
+      return { ok: true, status: 200 };
+    },
+  }));
+  await session.start();
+  assert.equal(session.state, 'ready');
+  assert.ok(urls.length >= 2, 'a 503 is treated as still loading');
+  assert.ok(urls.every((url) => url.endsWith('/health')), `probed ${urls.join(', ')}`);
+  await session.stop();
+});
