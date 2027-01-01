@@ -5100,10 +5100,10 @@ app.on('before-quit', (event) => {
   if (shutdownPromise) {
     // A second quit during cleanup must not overtake the awaited teardown.
     // Wait for the same promise; its completion re-requests the quit.
-    shutdownPromise.finally(() => app.quit());
+    shutdownPromise.finally(() => app.quit()).catch(() => {});
     return;
   }
-  shutdownAll().finally(() => app.quit());
+  shutdownAll().finally(() => app.quit()).catch(() => {});
 });
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
