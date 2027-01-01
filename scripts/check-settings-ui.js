@@ -308,6 +308,29 @@ app.whenReady().then(async () => {
   })()`);
   assert.equal(reverseFromHeading, 'quit', 'Shift+Tab from heading should wrap to the final visible control');
 
+  // Closing Settings while a rebind is armed must cancel the capture-phase
+  // keydown listener; otherwise every later keystroke in the app is swallowed.
+  await win.webContents.executeJavaScript("document.querySelector('.shortcut-rebind[data-shortcut-rebind=\"assist\"]').click()");
+  await waitFor(win, "!document.querySelector('#shortcut-rebind-hint').classList.contains('hidden')", 'the rebind hint to show');
+  await win.webContents.executeJavaScript("document.querySelector('#s-close').click()");
+  await waitFor(win, "document.querySelector('#settings-scrim').classList.contains('hidden')", 'Settings to close while a rebind is armed');
+  const afterArmedClose = await win.webContents.executeJavaScript(`(() => {
+    const hint = document.querySelector('#shortcut-rebind-hint');
+    const row = document.querySelector('.shortcut-status-row[data-shortcut="assist"]');
+    const probe = new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true });
+    document.body.dispatchEvent(probe);
+    return {
+      hintHidden: hint.classList.contains('hidden'),
+      rowActive: row ? row.classList.contains('shortcut-rebind-active') : false,
+      prevented: probe.defaultPrevented,
+    };
+  })()`);
+  assert.equal(afterArmedClose.hintHidden, true, 'closing Settings hides the rebind hint');
+  assert.equal(afterArmedClose.rowActive, false, 'closing Settings clears the row rebind marker');
+  assert.equal(afterArmedClose.prevented, false, 'closing Settings releases the rebind keydown listener');
+  await win.webContents.executeJavaScript("document.querySelector('#more-btn').click()");
+  await waitFor(win, "!document.querySelector('#settings-scrim').classList.contains('hidden')", 'Settings to reopen after the arming test');
+
   // Every section switch must move aria-current with it and keep the button wired to
   // the page it shows: a class-only "on" state told a screen reader nothing (VR-32).
   for (const section of ['listening', 'context', 'shortcuts', 'providers']) {
