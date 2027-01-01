@@ -128,109 +128,113 @@ function findClosingRun(body, from, width) {
   return -1;
 }
 
-// The first backtick run on this line that has no same-line closer. It may
-// still be closed by a later line (CommonMark code spans can span a line break).
+function urlIntervals(text) {
+  const intervals = [];
+  URL_TOKEN.lastIndex = 0;
+  let match;
+  while ((match = URL_TOKEN.exec(text)) !== null) {
+    intervals.push([match.index, match.index + match[0].length]);
+  }
+  return intervals;
+}
+
+// The first backtick run on this line that is outside a URL and has no same-line
+// closer. It may still be closed by a later line; the paragraph scanner below
+// pairs all spans once the paragraph is complete, so a later candidate with a
+// closer is still found even when this first run was a literal backtick.
 function findUnclosedInlineOpener(body) {
-  let pos = 0;
-  const unmatchedWidths = new Set();
-  while (pos < body.length) {
-    const tick = nextBacktickRun(body, pos);
+  const urls = urlIntervals(body);
+  const inUrl = (position) => urls.some(([start, end]) => position >= start && position < end);
+  let position = 0;
+  while (position < body.length) {
+    const tick = nextBacktickRun(body, position);
     if (!tick) return null;
-    const { width } = tick;
-    if (unmatchedWidths.has(width)) {
-      pos = tick.index + width;
+    if (inUrl(tick.index)) {
+      position = tick.index + tick.width;
       continue;
     }
-    const close = findClosingRun(body, tick.index + width, width);
-    if (close === -1) return { index: tick.index, width };
-    pos = close + width;
+    const close = findClosingRun(body, tick.index + tick.width, tick.width);
+    if (close === -1) return { index: tick.index, width: tick.width };
+    position = close + tick.width;
   }
   return null;
 }
 
-// A code span cannot cross a blank line, a fence, or a table row: those end the
-// paragraph that could contain it.
-function findInlineCloseInFollowingLines(lines, fromLine, width) {
-  for (let index = fromLine; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (!line.trim()) return null;
-    if (parseFenceOpen(line)) return null;
-    if (TABLE_ROW.test(line)) return null;
-    const close = findClosingRun(line, 0, width);
-    if (close !== -1) return { line: index, index: close };
-  }
-  return null;
-}
-
-// Split a line body into prose and protected runs, in one left-to-right pass,
-// and rewrite only the prose. Segment order is preserved and the separators are
-// never part of a prose run, so a protected run comes out byte-identical.
-function normalizeLineBody(body) {
-  let out = '';
-  let proseStart = 0;
-  let pos = 0;
-
-  // A width whose opener found no closer anywhere later in the line cannot be
-  // closed by any later opener either. Remembering that keeps repeated failed
-  // scans from making a pathological line quadratic.
-  const unmatchedWidths = new Set();
-
-  const flushProse = (end) => {
-    if (end > proseStart) out += normalizeProse(body.slice(proseStart, end));
+// Normalise prose across one paragraph (lines already known to be prose). Inline
+// code spans may wrap across a line break, so backtick runs are paired over the
+// whole paragraph: an opener with no matching run is a literal backtick and the
+// scan moves on to later candidates, which keeps a stray backtick from hiding a
+// valid wider span. URLs and leading indentation are copied through untouched;
+// backticks inside a URL never open code.
+function normalizeInlineParagraph(paragraphLines) {
+  const text = paragraphLines.join('\n');
+  if (text === '') return paragraphLines;
+  const protectedChars = new Uint8Array(text.length);
+  const protect = (start, end) => {
+    const from = Math.max(0, start);
+    const to = Math.min(text.length, end);
+    for (let index = from; index < to; index += 1) protectedChars[index] = 1;
   };
 
-  while (pos < body.length) {
-    const tick = nextBacktickRun(body, pos);
+  let lineStart = 0;
+  for (const line of paragraphLines) {
+    const indent = /^[ \t]*/.exec(line)[0].length;
+    if (indent > 0) protect(lineStart, lineStart + indent);
+    lineStart += line.length + 1;
+  }
+  for (const [start, end] of urlIntervals(text)) protect(start, end);
 
-    URL_TOKEN.lastIndex = pos;
-    const url = URL_TOKEN.exec(body);
-    const urlIndex = url ? url.index : -1;
-
-    if (!tick && urlIndex === -1) break;
-
-    // Take whichever starts first. A backtick before a URL means the URL is
-    // sample text inside a code span; a URL before a backtick means the
-    // backtick is part of the address, and the URL wins.
-    if (!tick || (urlIndex !== -1 && urlIndex < tick.index)) {
-      flushProse(urlIndex);
-      out += url[0];
-      pos = urlIndex + url[0].length;
-      proseStart = pos;
+  let position = 0;
+  while (position < text.length) {
+    const tick = text.indexOf('`', position);
+    if (tick === -1) break;
+    let runEnd = tick + 1;
+    while (text[runEnd] === '`') runEnd += 1;
+    const width = runEnd - tick;
+    if (protectedChars[tick]) {
+      position = runEnd;
       continue;
     }
-
-    const width = tick.width;
-    if (unmatchedWidths.has(width)) {
-      pos = tick.index + width;
-      continue;
+    let search = runEnd;
+    let close = -1;
+    while (search < text.length) {
+      const candidate = text.indexOf('`', search);
+      if (candidate === -1) break;
+      let candidateEnd = candidate + 1;
+      while (text[candidateEnd] === '`') candidateEnd += 1;
+      if (candidateEnd - candidate === width) {
+        close = candidate;
+        break;
+      }
+      search = candidateEnd;
     }
-
-    const close = findClosingRun(body, tick.index + width, width);
     if (close === -1) {
-      unmatchedWidths.add(width);
-      pos = tick.index + width;
+      position = runEnd;
       continue;
     }
-
-    flushProse(tick.index);
-    out += body.slice(tick.index, close + width);
-    pos = close + width;
-    proseStart = pos;
+    protect(tick, close + width);
+    position = close + width;
   }
 
-  flushProse(body.length);
-  return out;
+  let out = '';
+  let index = 0;
+  while (index < text.length) {
+    if (protectedChars[index] || text[index] === '\n') {
+      out += text[index];
+      index += 1;
+      continue;
+    }
+    let end = index;
+    while (end < text.length && text[end] !== '\n' && !protectedChars[end]) end += 1;
+    out += normalizeProse(text.slice(index, end));
+    index = end;
+  }
+  return out.split('\n');
 }
 
-// Indentation is a line's structure, not an artifact of dash replacement, so it
-// is kept as-is even when it is wider than one space; the requested "doubled
-// spaces become one" rule applies to the prose itself. Only the body is
-// segmented, so a code span that starts the line is still copied through.
+// Normalise one prose line in isolation (its indentation is preserved).
 function normalizeProseLine(line) {
-  const indent = /^[ \t]*/.exec(line)[0];
-  const body = line.slice(indent.length);
-  if (!body) return line;
-  return indent + normalizeLineBody(body);
+  return normalizeInlineParagraph([line])[0];
 }
 
 /**
@@ -247,6 +251,10 @@ function normalizeAnswerText(text) {
   if (text === '') return '';
 
   const lines = text.split('\n');
+  // Classify every line as protected (fenced code, indented code, table row),
+  // blank, or prose first. Prose lines of one paragraph are then normalised
+  // together so inline code spans can cross a line break.
+  const kinds = new Array(lines.length);
   let openFence = null;
   // An indented code block stays open across blank lines and ends at the next
   // line that is not indented, the way Markdown reads it.
@@ -256,6 +264,7 @@ function normalizeAnswerText(text) {
     const line = lines[i];
 
     if (openFence) {
+      kinds[i] = 'protected';
       if (isFenceClose(line, openFence)) openFence = null;
       continue;
     }
@@ -264,10 +273,14 @@ function normalizeAnswerText(text) {
     if (open) {
       openFence = open;
       inIndentedCode = false;
+      kinds[i] = 'protected';
       continue;
     }
 
-    if (line.trim() === '') continue;
+    if (line.trim() === '') {
+      kinds[i] = 'blank';
+      continue;
+    }
 
     // Only a blank line (or the start of the text) can open an indented code
     // block: Markdown does not let one interrupt a paragraph, so a four-space
@@ -276,43 +289,42 @@ function normalizeAnswerText(text) {
     // renderer treats them.
     if (INDENTED_CODE.test(line) && (inIndentedCode || i === 0 || lines[i - 1].trim() === '')) {
       inIndentedCode = true;
+      kinds[i] = 'protected';
       continue;
     }
     inIndentedCode = false;
 
     // Column padding and a lone dash cell are table structure, not prose.
-    if (TABLE_ROW.test(line)) continue;
-
-    // A code span opened here and closed on a later line must survive byte for
-    // byte, including the line break inside it.
-    const indent = /^[ \t]*/.exec(line)[0];
-    const body = line.slice(indent.length);
-    const opener = findUnclosedInlineOpener(body);
-    if (opener) {
-      const close = findInlineCloseInFollowingLines(lines, i + 1, opener.width);
-      if (close) {
-        const openAt = indent.length + opener.index;
-        lines[i] = normalizeProseLine(line.slice(0, openAt)) + line.slice(openAt);
-        const closingLine = lines[close.line];
-        const closeEnd = close.index + opener.width;
-        lines[close.line] = closingLine.slice(0, closeEnd) + normalizeProseLine(closingLine.slice(closeEnd));
-        i = close.line;
-        continue;
-      }
+    if (TABLE_ROW.test(line)) {
+      kinds[i] = 'protected';
+      continue;
     }
+    kinds[i] = 'prose';
+  }
 
-    lines[i] = normalizeProseLine(line);
+  const output = [];
+  for (let i = 0; i < lines.length;) {
+    if (kinds[i] !== 'prose') {
+      output.push(lines[i]);
+      i += 1;
+      continue;
+    }
+    let end = i;
+    while (end < lines.length && kinds[end] === 'prose') end += 1;
+    for (const line of normalizeInlineParagraph(lines.slice(i, end))) output.push(line);
+    i = end;
   }
 
   // Joining the original line separators back means fences (and prose lines
   // already in the right shape) are byte-identical to the input, including CRLF
   // line endings and trailing whitespace.
-  return lines.join('\n');
+  return output.join('\n');
 }
 
 module.exports = {
   normalizeAnswerText,
   normalizeProseLine,
+  normalizeInlineParagraph,
   parseFenceOpen,
   isFenceClose,
   findUnclosedInlineOpener,

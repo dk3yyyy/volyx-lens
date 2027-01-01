@@ -35,3 +35,16 @@ test('session and application lifecycle cancel active provider work', () => {
   assert.match(main, /cancelActiveFeature\(relaunchRequested \? 'relaunch' : 'quit'/);
   assert.match(main, /sanitizeProviderError\(e, \{\s*\n\s*timedOut: Boolean\(e && e\.timedOut\)/);
 });
+
+test('a provider failure flushes text held by the streaming normaliser before the error event', () => {
+  const start = main.indexOf('async function runFeature(');
+  assert.ok(start > 0, 'the feature runner is present');
+  const end = main.indexOf('\n// One model job at a time over saved meetings.', start);
+  const block = main.slice(start, end);
+  const catchStart = block.indexOf('} catch (e) {');
+  assert.ok(catchStart > 0, 'the provider error handler is present');
+  const flush = block.indexOf('stream.finish()', catchStart);
+  const error = block.indexOf("send('llm:error'", catchStart);
+  assert.ok(flush > catchStart && error > flush, 'held text is flushed before the error is reported');
+  assert.match(block.slice(catchStart, error), /featureRequest && featureRequest\.stream/);
+});

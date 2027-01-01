@@ -113,6 +113,30 @@ test('an inline code span that wraps to the next line stays byte-exact', () => {
     'without a closing backtick the run is literal prose');
 });
 
+test('two wrapped inline code spans sharing a line both stay byte-exact', () => {
+  const input = 'Use `one —\ntwo` and `three —\nfour` done — now.';
+  assert.equal(
+    normalizeAnswerText(input),
+    'Use `one —\ntwo` and `three —\nfour` done, now.',
+  );
+});
+
+test('a stray single backtick does not hide a later wrapped double-backtick span', () => {
+  const input = 'A ` stray and ``code —\nwrapped`` done — now.';
+  assert.equal(
+    normalizeAnswerText(input),
+    'A ` stray and ``code —\nwrapped`` done, now.',
+  );
+});
+
+test('a backtick inside a URL does not open a code span across lines', () => {
+  const input = 'See https://x.test/`path\nprose — next ` end.';
+  assert.equal(
+    normalizeAnswerText(input),
+    'See https://x.test/`path\nprose, next ` end.',
+  );
+});
+
 test('an indented code block is preserved while surrounding prose is normalised', () => {
   const block = [
     '    git log --oneline — file  --stat',

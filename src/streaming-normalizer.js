@@ -6,18 +6,19 @@ const {
   parseFenceOpen,
   isFenceClose,
   findUnclosedInlineOpener,
-  findClosingRun,
   TABLE_ROW,
   INDENTED_CODE,
 } = require('./answer-normalize');
 
 // Normalising only at the end meant the answer visibly rewrote itself: raw tokens
 // painted, then the finished text replaced them. Doing it as the stream arrives
-// removes the substitution, but it has to follow the same line rules as the
+// removes the substitution, but it has to follow the same rules as the
 // whole-answer normaliser: fences (backtick and tilde), indented code, wrapped
 // continuations, table rows, and inline code spans that open on one line and
 // close on another. A chunk boundary can fall anywhere, so nothing is decided
-// until its line (and, for an open code span, its closing line) has arrived.
+// until its line has arrived; a line with an unresolved inline opener holds the
+// paragraph until it ends, and the whole paragraph is then normalised together
+// so every wrapped span (and any later candidate) is paired correctly.
 
 function createStreamingNormalizer({ normalize = normalizeAnswerText } = {}) {
   let buffer = '';
@@ -25,13 +26,13 @@ function createStreamingNormalizer({ normalize = normalizeAnswerText } = {}) {
   let fence = null;
   let inIndentedCode = false;
   let previousLineBlank = true;
-  let pending = null; // { width, lines, firstOutput }: an inline code span open across lines
+  let pending = null; // { lines: string[] }: an open paragraph with an unresolved inline span
 
-  function abortPending() {
+  function flushPending(trailingNewline) {
     if (!pending) return '';
-    const { lines } = pending;
+    const paragraph = pending.lines.join('\n');
     pending = null;
-    return lines.map((line) => normalizeProseLine(line)).join('\n');
+    return normalize(paragraph) + (trailingNewline ? '\n' : '');
   }
 
   function consumeLineNormal(line) {
@@ -60,51 +61,32 @@ function createStreamingNormalizer({ normalize = normalizeAnswerText } = {}) {
     inIndentedCode = false;
     previousLineBlank = false;
     if (TABLE_ROW.test(line)) return line;
-
-    const opener = findUnclosedInlineOpener(line);
-    if (opener) {
-      pending = {
-        width: opener.width,
-        lines: [line],
-        firstOutput: normalizeProseLine(line.slice(0, opener.index)) + line.slice(opener.index),
-      };
+    // A line with an unresolved inline opener may close on a later line. Hold
+    // its paragraph until a boundary so the whole-answer scanner pairs every
+    // span, including later candidates after a stray backtick or inside a URL.
+    if (!INDENTED_CODE.test(line) && findUnclosedInlineOpener(line)) {
+      pending = { lines: [line] };
       return null;
     }
-    if (INDENTED_CODE.test(line)) return normalizeProseLine(line);
-    return normalize(line);
+    return INDENTED_CODE.test(line) ? normalizeProseLine(line) : normalize(line);
   }
 
   function consumeLine(line) {
     if (!pending) return consumeLineNormal(line);
-
-    const close = findClosingRun(line, 0, pending.width);
+    // A fence, table row or blank line ends the paragraph: flush the held lines
+    // before processing this line, even when it contains matching backticks.
     if (!line.trim() || parseFenceOpen(line) || TABLE_ROW.test(line)) {
-      // The paragraph (or block) ended before the opener was matched, so the
-      // backtick run was literal prose. Normalise the held lines the same way
-      // the whole-answer normaliser does.
-      if (close === -1) {
-        const flushed = abortPending();
-        return `${flushed}\n${consumeLineNormal(line)}`;
-      }
+      return `${flushPending(true)}${consumeLineNormal(line)}`;
     }
-    if (close === -1) {
-      pending.lines.push(line);
-      previousLineBlank = false;
-      return null;
-    }
-    const rawMiddle = pending.lines.slice(1);
-    const output = pending.firstOutput
-      + (rawMiddle.length ? `\n${rawMiddle.join('\n')}` : '')
-      + `\n${line.slice(0, close + pending.width)}${normalizeProseLine(line.slice(close + pending.width))}`;
-    pending = null;
+    pending.lines.push(line);
     previousLineBlank = false;
-    return output;
+    return null;
   }
 
   function transformComplete(text) {
     // `text` ends with a newline, so the final split element is empty and the
     // loop restores every separator exactly. A buffered line returns null and
-    // contributes no newline until its block is emitted.
+    // contributes no newline until its paragraph is flushed.
     const parts = text.split('\n');
     const last = parts.length - 1;
     let out = '';
@@ -118,7 +100,7 @@ function createStreamingNormalizer({ normalize = normalizeAnswerText } = {}) {
 
   return {
     // Feed a token; returns the normalised text that is now safe to paint, or ''
-    // while the current line (or an open inline span) is still incomplete.
+    // while the current line (or a held paragraph) is still incomplete.
     push(chunk) {
       const text = String(chunk == null ? '' : chunk);
       if (!text) return '';
@@ -131,15 +113,16 @@ function createStreamingNormalizer({ normalize = normalizeAnswerText } = {}) {
       emitted += out;
       return out;
     },
-    // Flush the trailing partial line (end of answer, or cancellation).
+    // Flush the trailing partial line (end of answer, error, or cancellation).
     finish() {
       let out = '';
       if (buffer) {
         const transformed = consumeLine(buffer);
         buffer = '';
-        out += transformed === null ? abortPending() : transformed;
+        out += transformed === null ? flushPending(false) : transformed;
       } else if (pending) {
-        out += abortPending();
+        // Every held line was complete, so restore the final line separator.
+        out += flushPending(true);
       }
       emitted += out;
       return out;

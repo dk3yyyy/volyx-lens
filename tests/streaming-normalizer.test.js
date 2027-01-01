@@ -69,6 +69,11 @@ test('streaming follows the whole-answer rules for fences, indented text, tables
     'Use `git log —\n--oneline` then — stop.\n',
     '```js\nconst a = 1 — 2;\n```\nClosing — line.\n',
     'Start — here.\n\n    indented — code\n\nEnd — here.\n',
+    'Use `one —\ntwo` and `three —\nfour` done — now.\n',
+    'A ` stray and ``code —\nwrapped`` done — now.\n',
+    'See https://x.test/`path\nprose — next ` end.\n',
+    'Use ``` here\n```js\nconst a = 1 — 2;\n```\nDone — now.\n',
+    'Use `git —\n--oneline\n',
   ];
   for (const answer of fixtures) {
     const chunked = feed([...answer.match(/[\s\S]{1,4}/g)]);
@@ -77,9 +82,25 @@ test('streaming follows the whole-answer rules for fences, indented text, tables
   }
 });
 
-test('an inline code span split across chunks is held until its closing line', () => {
+test('an inline code span split across chunks is held until its paragraph ends', () => {
   const stream = createStreamingNormalizer();
   assert.equal(stream.push('Use `git log —\n'), '', 'the open span holds the line');
-  assert.equal(stream.push('--oneline` then — stop.\n'), 'Use `git log —\n--oneline` then, stop.\n');
+  assert.equal(stream.push('--oneline` then — stop.\n'), '', 'the paragraph is still open');
+  assert.equal(stream.push('\n'), 'Use `git log —\n--oneline` then, stop.\n\n');
+  assert.equal(stream.finish(), '');
+});
+
+test('finish restores the final newline when a held paragraph ends at EOF', () => {
+  const stream = createStreamingNormalizer();
+  assert.equal(stream.push('Use `git —\n'), '');
+  assert.equal(stream.push('--oneline\n'), '');
+  assert.equal(stream.finish(), 'Use `git, \n--oneline\n');
+});
+
+test('a fence after an unmatched backtick run is processed as a fence, not as an inline closer', () => {
+  const stream = createStreamingNormalizer();
+  assert.equal(stream.push('Use ``` here\n'), '', 'the paragraph is held');
+  assert.equal(stream.push('```js\n'), 'Use ``` here\n```js\n');
+  assert.equal(stream.push('const a = 1 — 2;\n'), 'const a = 1 — 2;\n');
   assert.equal(stream.finish(), '');
 });
