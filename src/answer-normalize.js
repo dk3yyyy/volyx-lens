@@ -184,10 +184,20 @@ function normalizeInlineParagraph(paragraphLines) {
   }
   const urls = urlIntervals(text);
   // Scan code spans with URLs provisionally protected: a URL token wins over
-  // backticks inside it when the URL starts first.
-  const provisional = new Uint8Array(text.length);
-  for (const [start, end] of indentationIntervals) mark(provisional, start, end);
-  for (const [start, end] of urls) mark(provisional, start, end);
+  // backticks inside it when the URL starts first. Once a code span is found,
+  // any URL that started inside it is cut off at the span's closer; otherwise
+  // its whitespace-delimited match would cover backticks of a later code span
+  // on the same line ("`https://example.com`/`a—b`") and leave that span open
+  // to prose rewriting.
+  const clipUrlsToSpan = (spanStart, spanEnd) => {
+    for (const span of urls) {
+      if (span[0] > spanStart && span[0] < spanEnd) span[1] = Math.min(span[1], spanEnd);
+    }
+  };
+  const isProvisional = (position) => {
+    if (indentationIntervals.some(([start, end]) => position >= start && position < end)) return true;
+    return urls.some(([start, end]) => position >= start && position < end);
+  };
 
   const codeSpans = [];
   let position = 0;
@@ -197,7 +207,7 @@ function normalizeInlineParagraph(paragraphLines) {
     let runEnd = tick + 1;
     while (text[runEnd] === '`') runEnd += 1;
     const width = runEnd - tick;
-    if (provisional[tick]) {
+    if (isProvisional(tick)) {
       position = runEnd;
       continue;
     }
@@ -219,6 +229,7 @@ function normalizeInlineParagraph(paragraphLines) {
       continue;
     }
     codeSpans.push([tick, close + width]);
+    clipUrlsToSpan(tick, close + width);
     position = close + width;
   }
 

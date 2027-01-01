@@ -141,6 +141,17 @@ test('a URL inside inline code does not protect the prose after the closing back
   assert.equal(normalizeAnswerText('`https://example.com`—done'), '`https://example.com`, done');
 });
 
+test('a URL that starts inside inline code does not swallow a later code span', () => {
+  assert.equal(
+    normalizeAnswerText('`https://example.com`/`a—b`'),
+    '`https://example.com`/`a—b`'
+  );
+  assert.equal(
+    normalizeAnswerText('Run `https://example.com`/`a—b` then — stop'),
+    'Run `https://example.com`/`a—b` then, stop'
+  );
+});
+
 test('an indented code block is preserved while surrounding prose is normalised', () => {
   const block = [
     '    git log --oneline — file  --stat',
