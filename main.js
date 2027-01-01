@@ -3716,10 +3716,22 @@ async function runFeature(mode, userText, {
     }
     featureCompleted = true;
   } catch (e) {
-    if (isCurrent()) send('llm:error', { message: sanitizeProviderError(e, {
-      timedOut: Boolean(e && e.timedOut) || Boolean(featureRequest && featureRequest.reason === 'timeout'),
-      providerLabel: responseProviderLabel,
-    }) });
+    if (isCurrent()) {
+      // A streaming normaliser can be holding complete lines while an inline
+      // code span is unresolved. Flush them before the error so an interrupted
+      // answer keeps the text that already arrived.
+      const stream = featureRequest && featureRequest.stream;
+      if (stream && typeof stream.finish === 'function') {
+        try {
+          const tail = stream.finish();
+          if (tail) send('llm:token', { text: tail });
+        } catch {}
+      }
+      send('llm:error', { message: sanitizeProviderError(e, {
+        timedOut: Boolean(e && e.timedOut) || Boolean(featureRequest && featureRequest.reason === 'timeout'),
+        providerLabel: responseProviderLabel,
+      }) });
+    }
   } finally {
     if (activeFeatureRequest === featureRequest) activeFeatureRequest = null;
     if (runId === featureRunId) state.busy = false;

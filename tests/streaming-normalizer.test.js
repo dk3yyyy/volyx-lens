@@ -59,3 +59,50 @@ test('an empty stream produces nothing', () => {
   assert.equal(stream.finish(), '');
   assert.equal(stream.text(), '');
 });
+
+test('streaming follows the whole-answer rules for fences, indented text, tables, and multi-line code', () => {
+  const fixtures = [
+    'Run — this.\n~~~sh\necho "hi — there" “x”\n~~~\nDone — that.\n',
+    'The plan — as agreed\n    ships Friday — morning.\n',
+    '| Owner | — |\n|-------|---|\nAfter — table.\n',
+    '```npm test — --watch``` — now\nNext prose — line\n',
+    'Use `git log —\n--oneline` then — stop.\n',
+    '```js\nconst a = 1 — 2;\n```\nClosing — line.\n',
+    'Start — here.\n\n    indented — code\n\nEnd — here.\n',
+    'Use `one —\ntwo` and `three —\nfour` done — now.\n',
+    'A ` stray and ``code —\nwrapped`` done — now.\n',
+    'See https://x.test/`path\nprose — next ` end.\n',
+    'Use ``` here\n```js\nconst a = 1 — 2;\n```\nDone — now.\n',
+    'Use `git —\n--oneline\n',
+    '`https://example.com`—done\n',
+    'Intro\n    Use `git log —\n    --oneline` done.\n',
+  ];
+  for (const answer of fixtures) {
+    const chunked = feed([...answer.match(/[\s\S]{1,4}/g)]);
+    assert.equal(chunked.painted, normalizeAnswerText(answer), JSON.stringify(answer));
+    assert.equal(chunked.text, chunked.painted);
+  }
+});
+
+test('an inline code span split across chunks is held until its paragraph ends', () => {
+  const stream = createStreamingNormalizer();
+  assert.equal(stream.push('Use `git log —\n'), '', 'the open span holds the line');
+  assert.equal(stream.push('--oneline` then — stop.\n'), '', 'the paragraph is still open');
+  assert.equal(stream.push('\n'), 'Use `git log —\n--oneline` then, stop.\n\n');
+  assert.equal(stream.finish(), '');
+});
+
+test('finish restores the final newline when a held paragraph ends at EOF', () => {
+  const stream = createStreamingNormalizer();
+  assert.equal(stream.push('Use `git —\n'), '');
+  assert.equal(stream.push('--oneline\n'), '');
+  assert.equal(stream.finish(), 'Use `git, \n--oneline\n');
+});
+
+test('a fence after an unmatched backtick run is processed as a fence, not as an inline closer', () => {
+  const stream = createStreamingNormalizer();
+  assert.equal(stream.push('Use ``` here\n'), '', 'the paragraph is held');
+  assert.equal(stream.push('```js\n'), 'Use ``` here\n```js\n');
+  assert.equal(stream.push('const a = 1 — 2;\n'), 'const a = 1 — 2;\n');
+  assert.equal(stream.finish(), '');
+});

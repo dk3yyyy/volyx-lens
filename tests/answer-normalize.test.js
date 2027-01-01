@@ -95,6 +95,63 @@ test('a URL with an em dash stays intact', () => {
   );
 });
 
+test('tilde fences are copied byte for byte like backtick fences', () => {
+  const input = 'Run — this.\n~~~sh\necho "hi — there" “x”\n~~~\nDone — that.';
+  assert.equal(
+    normalizeAnswerText(input),
+    'Run, this.\n~~~sh\necho "hi — there" “x”\n~~~\nDone, that.',
+  );
+});
+
+test('an inline code span that wraps to the next line stays byte-exact', () => {
+  const input = 'Use `git log —\n--oneline` then — stop.';
+  assert.equal(
+    normalizeAnswerText(input),
+    'Use `git log —\n--oneline` then, stop.',
+  );
+  assert.equal(normalizeAnswerText('Use `git log —\n--oneline'), 'Use `git log, \n--oneline',
+    'without a closing backtick the run is literal prose');
+});
+
+test('two wrapped inline code spans sharing a line both stay byte-exact', () => {
+  const input = 'Use `one —\ntwo` and `three —\nfour` done — now.';
+  assert.equal(
+    normalizeAnswerText(input),
+    'Use `one —\ntwo` and `three —\nfour` done, now.',
+  );
+});
+
+test('a stray single backtick does not hide a later wrapped double-backtick span', () => {
+  const input = 'A ` stray and ``code —\nwrapped`` done — now.';
+  assert.equal(
+    normalizeAnswerText(input),
+    'A ` stray and ``code —\nwrapped`` done, now.',
+  );
+});
+
+test('a backtick inside a URL does not open a code span across lines', () => {
+  const input = 'See https://x.test/`path\nprose — next ` end.';
+  assert.equal(
+    normalizeAnswerText(input),
+    'See https://x.test/`path\nprose, next ` end.',
+  );
+});
+
+test('a URL inside inline code does not protect the prose after the closing backtick', () => {
+  assert.equal(normalizeAnswerText('`https://example.com`—done'), '`https://example.com`, done');
+});
+
+test('a URL that starts inside inline code does not swallow a later code span', () => {
+  assert.equal(
+    normalizeAnswerText('`https://example.com`/`a—b`'),
+    '`https://example.com`/`a—b`'
+  );
+  assert.equal(
+    normalizeAnswerText('Run `https://example.com`/`a—b` then — stop'),
+    'Run `https://example.com`/`a—b` then, stop'
+  );
+});
+
 test('an indented code block is preserved while surrounding prose is normalised', () => {
   const block = [
     '    git log --oneline — file  --stat',
