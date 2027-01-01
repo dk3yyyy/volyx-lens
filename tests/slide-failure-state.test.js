@@ -581,3 +581,97 @@ test('the renderer keeps Confirm tokenized after failure and retries the identic
   assert.equal(button.dataset.reviewToken, undefined);
   assert.equal(button.disabled, true, 'a closed, tokenless Confirm button must stay disabled');
 });
+
+function workspaceVisibilityHarness() {
+  const classList = (initial = []) => {
+    const set = new Set(initial);
+    return {
+      add: (name) => set.add(name),
+      remove: (name) => set.delete(name),
+      toggle: (name, force) => {
+        if (force === undefined) { if (set.has(name)) set.delete(name); else set.add(name); }
+        else if (force) set.add(name); else set.delete(name);
+      },
+      contains: (name) => set.has(name),
+    };
+  };
+  const element = (...hidden) => ({
+    classList: classList(hidden),
+    setAttribute(name, value) { this[name] = value; },
+    checked: false,
+    disabled: false,
+    textContent: '',
+    replaceChildren() {},
+    appendChild() {},
+  });
+  const elements = new Map();
+  for (const selector of [
+    '#slide-tracking-indicator', '#slide-tracking-toolbar-indicator', '#slide-tracking-toggle',
+    '#stt-slide-tracking', '#slide-tracking-panel', '#slide-tracking-count',
+    '#slide-tracking-clear', '#slide-tracking-review', '#slide-tracking-note', '#slide-tracking-list',
+  ]) elements.set(selector, element());
+  elements.set('#settings-scrim', element('hidden'));
+  const workspace = element('hidden');
+  elements.set('#transcript-workspace', workspace);
+  const context = {
+    $: (selector) => elements.get(selector),
+    document: {
+      createElement: () => ({
+        className: '', textContent: '', children: [],
+        appendChild(child) { this.children.push(child); },
+        append(...children) { this.children.push(...children); },
+        setAttribute() {},
+      }),
+    },
+    slideTracking: { enabled: false, active: false, paused: false, slides: [], total: 0 },
+    slideSettingDirty: false,
+    settings: { transcription: { slideTracking: false } },
+    listeningActive: false,
+    transcriptTurns: [],
+    workspaceRedraws: 0,
+    taskContextTime: () => '10:00',
+  };
+  // Mirrors renderTranscriptWorkspace's hideWorkspace line against the real
+  // slidesShowWorkspace() in the renderer; it exists only to observe whether
+  // renderSlideTracking asks for a redraw.
+  context.renderTranscriptWorkspace = function () {
+    context.workspaceRedraws += 1;
+    const hideWorkspace = !context.listeningActive && context.transcriptTurns.length === 0 && !context.slidesShowWorkspace();
+    workspace.classList.toggle('hidden', hideWorkspace);
+  };
+  vm.createContext(context);
+  vm.runInContext(functionSource(renderer, 'slidesShowWorkspace'), context);
+  vm.runInContext(functionSource(renderer, 'renderSlideTracking'), context);
+  return { context, workspace };
+}
+
+test('slide states redraw the workspace so its Slides controls stay reachable', () => {
+  const { context, workspace } = workspaceVisibilityHarness();
+
+  context.renderSlideTracking({ enabled: false, active: false, paused: false, slides: [], total: 0 });
+  assert.equal(workspace.classList.contains('hidden'), true, 'off with no slides and no transcript hides the workspace');
+  const baselineRedraws = context.workspaceRedraws;
+
+  context.renderSlideTracking({ enabled: true, active: false, paused: true, slides: [], total: 0 });
+  assert.equal(workspace.classList.contains('hidden'), false, 'paused tracking keeps the workspace open');
+  assert.equal(context.workspaceRedraws, baselineRedraws + 1, 'turning paused redraws the workspace');
+
+  context.renderSlideTracking({ enabled: true, active: true, paused: false, slides: [], total: 0 });
+  assert.equal(workspace.classList.contains('hidden'), false, 'active tracking keeps the workspace open');
+
+  context.renderSlideTracking({ enabled: false, active: false, paused: false, slides: [{ sequence: 1, detectedAt: 1, ocrStatus: 'ready', text: 'Slide text' }], total: 1 });
+  assert.equal(workspace.classList.contains('hidden'), false, 'a retained slide keeps the workspace open');
+  assert.equal(context.workspaceRedraws, baselineRedraws + 1, 'staying visible does not redraw');
+
+  context.renderSlideTracking({ enabled: false, active: false, paused: false, slides: [], total: 0 });
+  assert.equal(workspace.classList.contains('hidden'), true, 'clearing the last slide hides the workspace again');
+  assert.equal(context.workspaceRedraws, baselineRedraws + 2, 'clearing redraws the workspace');
+
+  // Slides that arrived while the workspace was hidden must open it even with
+  // tracking off: this is the exit that returns from inside the slide loop.
+  const fresh = workspaceVisibilityHarness();
+  assert.equal(fresh.workspace.classList.contains('hidden'), true);
+  fresh.context.renderSlideTracking({ enabled: false, active: false, paused: false, slides: [{ sequence: 2, detectedAt: 2, ocrStatus: 'failed', text: '' }], total: 1 });
+  assert.equal(fresh.workspace.classList.contains('hidden'), false, 'retained slides open the workspace with tracking off');
+  assert.equal(fresh.context.workspaceRedraws, 1, 'off-to-retained-slide redraws the workspace');
+});
