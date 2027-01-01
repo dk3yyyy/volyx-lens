@@ -3392,6 +3392,23 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       return;
     }
     if (stale()) return;
+    // The OS refused the new binding. Show the returned error and refresh the
+    // rows so the displayed state stays accurate.
+    if (setResult && setResult.status) renderShortcutStatus(setResult.status);
+    else await refreshShortcutStatus();
+    if (setResult && setResult.error) {
+      const row = document.querySelector(`.shortcut-status-row[data-shortcut="${id}"]`);
+      if (row) {
+        let errorEl = row.querySelector('.shortcut-row-error');
+        if (!errorEl) {
+          errorEl = document.createElement('span');
+          errorEl.className = 'shortcut-row-error';
+          row.appendChild(errorEl);
+        }
+        errorEl.textContent = setResult.error;
+      }
+      showStatus(setResult.error);
+    }
   }
 
   async function refreshShortcutStatus({ retry = false } = {}) {

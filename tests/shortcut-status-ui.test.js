@@ -58,3 +58,13 @@ test('saved shortcut overrides are loaded without rollback and validated against
   assert.match(main, /shortcutRegistry\.loadOverrides\(valid\.valid\)/);
   assert.match(main, /definitions: shortcutRegistry\.currentDefinitions\(\)/);
 });
+
+test('a refused shortcut remap reports the error and refreshes its status', () => {
+  const start = renderer.indexOf('async function handleRebindKeydown');
+  const setStart = renderer.indexOf('volyxLens.shortcutsSet(id, raw)', start);
+  const block = renderer.slice(setStart, renderer.indexOf('async function refreshShortcutStatus', setStart));
+  assert.ok(setStart > start && block.length > 0, 'the set-result branch is present');
+  assert.match(block, /setResult\.status\) renderShortcutStatus\(setResult\.status\)/);
+  assert.match(block, /showStatus\(setResult\.error\)/);
+  assert.match(block, /errorEl\.textContent = setResult\.error/);
+});
