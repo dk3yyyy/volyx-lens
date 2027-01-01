@@ -103,6 +103,7 @@ const { createMeetingRecovery, countUnsavedTurns } = require('./src/meeting-reco
 const { createMeetingDetector } = require('./src/meeting-detect');
 const {
   shouldAttachScreen,
+  screenRequirement,
   missingContextMessage,
   SOURCE_UNCERTAINTY_RULE,
   UNTRUSTED_INPUT_RULE,
@@ -3452,9 +3453,13 @@ async function runFeature(mode, userText, {
       return;
     }
     const needsScreen = shouldAttachScreen({ mode, userText: userText || '' });
+    // Combined Assist is optional-screen: a text-only provider continues from
+    // the conversation with planScreenInput's visible notice below. Screen-only
+    // modes and explicit screen questions require a vision-capable provider.
+    const screenRequired = screenRequirement({ mode, needsScreen }) === 'required';
     const settings = store.getSettings();
     const route = createResponseRoute(settings);
-    const selection = chooseInitialProvider(route, { requiresVision: needsScreen });
+    const selection = chooseInitialProvider(route, { requiresVision: screenRequired });
     const llm = selection.llm;
     if (!llm) { send('llm:error', { message: selection.reason || 'No compatible provider is configured.' }); return; }
     responseProviderLabel = llm.label || settings.provider;
@@ -3508,11 +3513,13 @@ async function runFeature(mode, userText, {
     let savedTaskImageCount = 0;
     let omittedTaskImageCount = 0;
     let savedTaskSelection = null;
+    const hasConversation = orderedTranscript.some((turn) => String((turn && turn.text) || '').trim());
     const screenPlan = planScreenInput({
       mode,
       needsScreen,
       supportsVision: llm.supportsVision,
-      providerLabel: llm.model ? `${llm.label} ${llm.model}` : llm.label
+      providerLabel: llm.model ? `${llm.label} ${llm.model}` : llm.label,
+      hasConversation
     });
     if (screenPlan.error) {
       if (isCurrent()) send('llm:error', { message: screenPlan.error });

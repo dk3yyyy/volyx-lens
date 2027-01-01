@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { shouldAttachScreen, missingContextMessage } = require('../src/response-context');
+const { shouldAttachScreen, screenRequirement, missingContextMessage } = require('../src/response-context');
 
 test('typed chat does not attach a screen unless the user explicitly references it', () => {
   assert.equal(shouldAttachScreen({ mode: 'ask', userText: 'Rewrite this sentence' }), false);
@@ -26,4 +26,13 @@ test('conversation-only actions fail locally when no transcript exists', () => {
   }
   assert.equal(missingContextMessage({ mode: 'say', transcript: [{ channel: 'them', text: 'Hello' }] }), '');
   assert.equal(missingContextMessage({ mode: 'ask', transcript: [] }), '');
+});
+
+test('only combined Assist treats screen context as optional', () => {
+  assert.equal(screenRequirement({ mode: 'assist', needsScreen: true }), 'optional');
+  assert.equal(screenRequirement({ mode: 'assist-screen', needsScreen: true }), 'required');
+  assert.equal(screenRequirement({ mode: 'leetcode', needsScreen: true }), 'required');
+  assert.equal(screenRequirement({ mode: 'ask', needsScreen: true }), 'required');
+  assert.equal(screenRequirement({ mode: 'assist', needsScreen: false }), 'none');
+  assert.equal(screenRequirement({ mode: 'say', needsScreen: false }), 'none');
 });

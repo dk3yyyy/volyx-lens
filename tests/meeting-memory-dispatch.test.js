@@ -11,6 +11,7 @@ const { createMeetingStore } = require('../src/meeting-store');
 const { buildMemorySearchQuery, MAX_MEMORY_ENTRY_CONTEXT_CHARS, MAX_MEMORY_CONTEXT_CHARS } = require('../src/inspectable-memory');
 const { readOptionalContext } = require('../src/optional-context');
 const { buildPreviousMeetingsBlock, PREVIOUS_MEETINGS_NOTE } = require('../src/meeting-memory');
+const { screenRequirement } = require('../src/response-context');
 
 const root = path.resolve(__dirname, '..');
 const mainSource = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
@@ -71,6 +72,7 @@ function deferredScreenshotHarness({ directory, settings }) {
     MAX_MEMORY_CONTEXT_CHARS,
     missingContextMessage: () => '',
     shouldAttachScreen: () => true,
+    screenRequirement,
     planScreenInput: () => ({ capture: true, notice: '' }),
     taskContext: { selectImages: () => ({ images: [], total: 0, omitted: 0, pinned: [] }) },
     MAX_SAVED_TASK_IMAGES_PER_REQUEST: 4,

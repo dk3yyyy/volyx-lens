@@ -146,7 +146,8 @@ test('each feature declares a budget sized to its answer', () => {
 test('screen modes require a vision provider and pass their budget through', () => {
   const main = read('main.js');
 
-  assert.match(main, /const selection = chooseInitialProvider\(route, \{ requiresVision: needsScreen \}\)/);
+  assert.match(main, /const screenRequired = screenRequirement\(\{ mode, needsScreen \}\) === 'required'/);
+  assert.match(main, /const selection = chooseInitialProvider\(route, \{ requiresVision: screenRequired \}\)/);
   assert.match(main, /const modeTokenBudget = def\.maxTokens/);
   assert.match(main, /maxTokens: modeTokenBudget \|\| undefined/);
   assert.match(main, /onFinish: \(\{ reason \}\) => \{ if \(TRUNCATED_FINISH_REASON\.test/);
