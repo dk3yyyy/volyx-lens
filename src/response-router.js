@@ -59,7 +59,7 @@ async function streamWithFallback({
   // One shared deadline across a chunked job meant a long meeting ran out of time
   // with most of its parts already summarized (VR-07), and an expired deadline was
   // indistinguishable from a user cancel, so the fallback never ran (VR-06).
-  const runAttempt = async (target) => {
+  const runAttempt = async (target, { freshWindow = false } = {}) => {
     const controller = new AbortController();
     let attempt = { timedOut: false };
     let timer = null;
@@ -70,8 +70,13 @@ async function streamWithFallback({
     };
     const onOuterAbort = () => cancel(outer && outer.reason === 'timeout' ? 'timeout' : 'cancel');
     if (outer) {
-      if (outer.aborted) onOuterAbort();
-      else outer.addEventListener('abort', onOuterAbort, { once: true });
+      if (outer.aborted) {
+        // A fallback gets a fresh window after the outer deadline fired;
+        // only an explicit cancel should still end it immediately.
+        if (!(freshWindow && outer.reason === 'timeout')) onOuterAbort();
+      } else {
+        outer.addEventListener('abort', onOuterAbort, { once: true });
+      }
     }
     if (perAttemptTimeoutMs > 0) {
       // Deliberately not unref'd: an unref'd deadline does not fire when nothing else
@@ -80,7 +85,7 @@ async function streamWithFallback({
       timer = setTimeout(() => cancel('timeout'), perAttemptTimeoutMs);
     }
     try {
-      return await target.stream({
+      const result = await target.stream({
         ...params,
         signal: controller.signal,
         onToken(token) {
@@ -88,6 +93,16 @@ async function streamWithFallback({
           onToken(token);
         },
       });
+      // Aborting a stream that already yielded a chunk can end the async
+      // iterator cleanly instead of throwing (observed with openai@7).
+      // A stream cut off by the deadline or a cancel is not a finished answer.
+      if (attempt.timedOut || controller.signal.aborted) {
+        const stopped = new Error(attempt.timedOut ? 'Request timed out.' : 'Request was canceled.');
+        stopped.timedOut = attempt.timedOut;
+        stopped.canceled = !attempt.timedOut;
+        throw stopped;
+      }
+      return result;
     } catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error));
       failure.timedOut = attempt.timedOut;
@@ -110,7 +125,7 @@ async function streamWithFallback({
     if (emitted || !compatible) throw error;
     const reason = error && error.timedOut ? 'timeout' : classifyProviderError(error);
     onFallback({ error, from: llm, to: fallback, reason });
-    return runAttempt(fallback);
+    return runAttempt(fallback, { freshWindow: true });
   }
 }
 

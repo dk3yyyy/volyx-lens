@@ -188,6 +188,55 @@ test('an expired outer deadline also hands over, for callers still using one', a
   assert.equal(await run, 'Fallback answer', 'a deadline is not a cancel');
 });
 
+test('a stream that ends cleanly after emitting text at its deadline is a timeout, not a success', async () => {
+  const primary = {
+    label: 'OpenAI',
+    ready: true,
+    stream: ({ signal, onToken }) => new Promise((resolve) => {
+      onToken('partial ');
+      signal.addEventListener('abort', () => resolve('partial '), { once: true });
+    }),
+  };
+  await assert.rejects(
+    streamWithFallback({
+      llm: primary,
+      fallback: null,
+      params: { imageDataUrl: null, onToken: () => {} },
+      perAttemptTimeoutMs: 20,
+    }),
+    (error) => {
+      assert.equal(error.timedOut, true, 'the deadline, not a normal finish, ended the stream');
+      assert.equal(error.canceled, false);
+      return true;
+    },
+  );
+});
+
+test('the fallback starts live even when the outer deadline already expired', async () => {
+  const outer = new AbortController();
+  let received = null;
+  const primary = { label: 'OpenAI', ready: true, stream: hangingStream() };
+  const fallback = {
+    label: 'Gemini',
+    ready: true,
+    supportsVision: true,
+    stream: async ({ signal, onToken }) => {
+      received = signal;
+      assert.equal(signal.aborted, false, 'the fallback must not be born aborted');
+      onToken('Fallback answer');
+      return 'Fallback answer';
+    },
+  };
+  const run = streamWithFallback({
+    llm: primary,
+    fallback,
+    params: { imageDataUrl: null, signal: outer.signal, onToken: () => {} },
+  });
+  setTimeout(() => outer.abort('timeout'), 10);
+  assert.equal(await run, 'Fallback answer', 'a deadline is not a cancel');
+  assert.ok(received instanceof AbortSignal);
+});
+
 test('sequential attempts each get their own budget instead of sharing one', async () => {
   // The shape of a chunked recap: twelve parts, each slower than the old shared
   // budget would allow in aggregate but well inside its own deadline (VR-07).

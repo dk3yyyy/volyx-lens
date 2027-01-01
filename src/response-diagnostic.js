@@ -99,6 +99,11 @@ async function runResponseDiagnostic({
       signal: controller.signal,
       onToken() {},
     });
+    if (timedOut || controller.signal.aborted) {
+      const stopped = new Error('The provider did not respond in time.');
+      stopped.name = 'AbortError';
+      throw stopped;
+    }
     return {
       ...base,
       ok: true,

@@ -37,6 +37,13 @@ function buildOpenAIMessages(system, turns, imageDataUrls) {
   return messages;
 }
 
+function throwIfAborted(signal) {
+  if (!signal || !signal.aborted) return;
+  const error = new Error('The provider stream was aborted.');
+  error.name = 'AbortError';
+  throw error;
+}
+
 async function streamOpenAICompatible({
   OpenAI,
   clientOptions,
@@ -86,6 +93,7 @@ async function streamOpenAICompatible({
     const delta = choice && choice.delta && choice.delta.content;
     if (delta) { full += delta; onToken(delta); }
   }
+  throwIfAborted(signal);
   if (typeof onFinish === 'function') onFinish({ reason: finishReason });
   return full;
 }
@@ -116,6 +124,7 @@ async function streamAnthropic({ Anthropic, apiKey, model, system, turns, imageD
       onToken(event.delta.text);
     }
   }
+  throwIfAborted(signal);
   if (typeof onFinish === 'function') onFinish({ reason: stopReason });
   return full;
 }
@@ -163,6 +172,7 @@ async function streamGemini({ GoogleGenAI, apiKey, model, system, turns, imageDa
     const text = chunk && chunk.text;
     if (text) { full += text; onToken(text); }
   }
+  throwIfAborted(signal);
   if (typeof onFinish === 'function') onFinish({ reason: finishReason });
   return full;
 }
