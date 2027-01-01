@@ -104,3 +104,16 @@ test('clearing the transcript ends an in-flight answer and frees the composer', 
   assert.match(renderer, /document\.querySelectorAll\('#messages \.ai-text'\)\.forEach\(\(node\) => node\.remove\(\)\)/);
   assert.match(renderer, /setBusy\(false\);\s*\n\s*clearTranscriptWorkspace\(\);/);
 });
+
+test('slide tracking keeps the transcript workspace visible while it is on or has slides', () => {
+  // The Slides toggle and panel live inside #transcript-workspace, so hiding
+  // that container when Listening is off and no turns exist made them
+  // unreachable while tracking was still running.
+  const workspace = html.indexOf('id="transcript-workspace"');
+  assert.ok(workspace > 0);
+  assert.ok(html.indexOf('id="slide-tracking-toggle"') > workspace, 'the toggle is inside the workspace');
+  assert.ok(html.indexOf('id="slide-tracking-panel"') > workspace, 'the panel is inside the workspace');
+  assert.match(renderer, /function slidesShowWorkspace\(\) \{\n\s*return slideTracking\.active \|\| slideTracking\.paused \|\| slideTracking\.slides\.length > 0;/);
+  assert.match(renderer, /const hideWorkspace = !listeningActive && allVisibleRows\.length === 0 && !slidesShowWorkspace\(\);/);
+  assert.match(renderer, /syncWorkspaceForSlides\(slidesHadWorkspace\)/);
+});

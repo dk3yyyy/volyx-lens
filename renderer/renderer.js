@@ -97,7 +97,19 @@
     return Number.isNaN(time.getTime()) ? 'Unknown time' : time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   }
 
+  // The transcript workspace also hosts the Slides toggle and panel. While
+  // Slides is on (or has slides to show) it must stay visible even when no
+  // Listening session and no transcript rows exist.
+  function slidesShowWorkspace() {
+    return slideTracking.active || slideTracking.paused || slideTracking.slides.length > 0;
+  }
+
+  function syncWorkspaceForSlides(hadWorkspace) {
+    if (hadWorkspace !== slidesShowWorkspace()) renderTranscriptWorkspace();
+  }
+
   function renderSlideTracking(value) {
+    const slidesHadWorkspace = slidesShowWorkspace();
     if (value && typeof value === 'object') {
       const active = value.enabled === true && value.active === true;
       slideTracking = {
@@ -146,6 +158,7 @@
       empty.className = 'task-context-empty';
       empty.textContent = slideTracking.active ? 'Waiting for a stable slide change…' : 'No slide changes detected.';
       list.appendChild(empty);
+      syncWorkspaceForSlides(slidesHadWorkspace);
       return;
     }
     for (const slide of slideTracking.slides) {
@@ -182,6 +195,7 @@
       row.appendChild(copy);
       list.appendChild(row);
     }
+    syncWorkspaceForSlides(slidesHadWorkspace);
   }
 
   // Main sends one fixed clause per capture (and a state-level fallback for older
@@ -2298,7 +2312,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     if (searching && visibleRows.length && transcriptSearchIndex >= visibleRows.length) {
       transcriptSearchIndex = visibleRows.length - 1;
     }
-    const hideWorkspace = !listeningActive && allVisibleRows.length === 0;
+    const hideWorkspace = !listeningActive && allVisibleRows.length === 0 && !slidesShowWorkspace();
     workspace.classList.toggle('hidden', hideWorkspace);
     if (hideWorkspace) {
       $('#session-diagnostics').classList.add('hidden');
