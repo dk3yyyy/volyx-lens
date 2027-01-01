@@ -168,7 +168,17 @@ test('meeting notes surface provider failures as sanitized states', () => {
   const end = main.indexOf('async function cleanMeetingTranscript');
   const body = main.slice(start, end);
   assert.match(body, /if \(controller\.signal\.aborted\) return \{ ok: false, code: 'canceled' \};/);
-  assert.match(body, /sanitizeProviderError\(error, \{ providerLabel: llm\.label \|\| settings\.provider \}\)/);
+  assert.match(body, /sanitizeProviderError\(error, \{[\s\S]*?providerLabel: llm\.label \|\| settings\.provider,[\s\S]*?timedOut: Boolean\(error && error\.timedOut\),/);
+});
+
+test('notes and transcript cleanup report provider timeouts as timeouts', () => {
+  const recapStart = main.indexOf('async function recapMeetingRecord');
+  const cleanupStart = main.indexOf('async function cleanMeetingTranscript', recapStart);
+  const cleanupEnd = main.indexOf('\nasync function', cleanupStart + 1);
+  const recap = main.slice(recapStart, cleanupStart);
+  const cleanup = main.slice(cleanupStart, cleanupEnd > 0 ? cleanupEnd : cleanupStart + 12000);
+  assert.match(recap, /timedOut: Boolean\(error && error\.timedOut\)/);
+  assert.match(cleanup, /timedOut: Boolean\(error && error\.timedOut\)/);
 });
 
 test('the pane disables its model actions while a live answer runs', () => {

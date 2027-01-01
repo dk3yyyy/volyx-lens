@@ -106,6 +106,32 @@ test('response diagnostic times out and aborts a hanging provider request', asyn
   assert.equal(observedSignal.aborted, true);
 });
 
+test('response diagnostic reports a timeout when the provider ends cleanly on abort', async () => {
+  const result = await runResponseDiagnostic({
+    settings: getDefaultSettings(),
+    provider: 'openai',
+    tier: 'fast',
+    timeoutMs: 5,
+    createLLM() {
+      return {
+        ready: true,
+        label: 'OpenAI',
+        model: 'test-model',
+        baseURL: null,
+        supportsVision: true,
+        stream({ signal }) {
+          return new Promise((resolve) => {
+            signal.addEventListener('abort', () => resolve(''), { once: true });
+          });
+        },
+      };
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'timeout');
+  assert.match(result.message, /5 ms/);
+});
+
 test('response diagnostic returns local configuration errors without sending a request', async () => {
   let streamed = false;
   const result = await runResponseDiagnostic({

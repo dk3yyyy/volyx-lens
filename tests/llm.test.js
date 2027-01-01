@@ -244,6 +244,89 @@ test('OpenAI-compatible requests receive the active cancellation signal', async 
   assert.equal(fake.instances[0].requestOptions[0].signal, controller.signal);
 });
 
+test('an OpenAI-compatible stream that ends cleanly after abort rejects and skips onFinish', async () => {
+  const controller = new AbortController();
+  let finished = false;
+  class FakeOpenAI {
+    constructor() {
+      this.chat = {
+        completions: {
+          create: async () => (async function* stream() {
+            yield { choices: [{ delta: { content: 'partial' } }] };
+            controller.abort();
+          }()),
+        },
+      };
+    }
+  }
+  const settings = getDefaultSettings();
+  settings.provider = 'openai';
+  settings.apiKeys.openai = 'test-key';
+  await assert.rejects(
+    createLLM(settings, { OpenAI: FakeOpenAI }).stream({
+      ...baseParams,
+      signal: controller.signal,
+      onFinish: () => { finished = true; },
+    }),
+    (error) => error.name === 'AbortError',
+  );
+  assert.equal(finished, false, 'an aborted stream never reports a finish reason');
+});
+
+test('an Anthropic stream that ends cleanly after abort rejects and skips onFinish', async () => {
+  const controller = new AbortController();
+  let finished = false;
+  class FakeAnthropic {
+    constructor() {
+      this.messages = {
+        create: async () => (async function* stream() {
+          yield { type: 'content_block_delta', delta: { type: 'text_delta', text: 'partial' } };
+          controller.abort();
+        }()),
+      };
+    }
+  }
+  const settings = getDefaultSettings();
+  settings.provider = 'anthropic';
+  settings.apiKeys.anthropic = 'test-key';
+  await assert.rejects(
+    createLLM(settings, { Anthropic: FakeAnthropic }).stream({
+      ...baseParams,
+      signal: controller.signal,
+      onFinish: () => { finished = true; },
+    }),
+    (error) => error.name === 'AbortError',
+  );
+  assert.equal(finished, false);
+});
+
+test('a Gemini stream that ends cleanly after abort rejects and skips onFinish', async () => {
+  const controller = new AbortController();
+  let finished = false;
+  class FakeGoogleGenAI {
+    constructor() {
+      this.models = {
+        generateContentStream: async () => (async function* stream() {
+          yield { text: 'partial' };
+          controller.abort();
+        }()),
+      };
+    }
+  }
+  const settings = getDefaultSettings();
+  settings.provider = 'gemini';
+  settings.apiKeys.gemini = 'test-key';
+  await assert.rejects(
+    createLLM(settings, { GoogleGenAI: FakeGoogleGenAI }).stream({
+      ...baseParams,
+      signal: controller.signal,
+      onFinish: () => { finished = true; },
+    }),
+    (error) => error.name === 'AbortError',
+  );
+  assert.equal(finished, false);
+});
+
 test('DeepSeek Flash accepts screenshots while V4 Pro refuses them', async () => {
   const settings = getDefaultSettings();
   settings.provider = 'deepseek';
