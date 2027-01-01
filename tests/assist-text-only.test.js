@@ -30,7 +30,7 @@ assert.ok(featureStart >= 0 && featureEnd > featureStart, 'the feature runner is
 const memoryHelpersSource = mainSource.slice(memoryHelperStart, memoryHelperEnd);
 const featureRunnerSource = mainSource.slice(featureStart, featureEnd);
 
-function assistHarness() {
+function assistHarness({ transcript = [{ id: 1, channel: 'you', text: 'We should launch on Friday.', ts: 1 }] } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'volyx-lens-assist-text-only-'));
   const meetingStore = createMeetingStore({ dir: directory });
   let settings = {
@@ -65,7 +65,7 @@ function assistHarness() {
     state: { busy: false },
     responseDiagnosticPromise: null,
     activeHistoryJob: null,
-    transcript: [{ id: 1, channel: 'you', text: 'We should launch on Friday.', ts: 1 }],
+    transcript,
     sessionGeneration: 1,
     featureRunId: 0,
     activeFeatureRequest: null,
@@ -145,6 +145,20 @@ test('Assist with a ready text-only provider skips capture and reaches the provi
       && /text-only.*without a screenshot/i.test(event.payload.message)), 'the missing-screen notice is shown');
     assert.equal(harness.events.some((event) => event.channel === 'llm:error'), false);
     assert.ok(harness.events.some((event) => event.channel === 'llm:done'));
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('Assist with a text-only provider and no conversation fails instead of asking for a screenshot', async () => {
+  const harness = assistHarness({ transcript: [] });
+  try {
+    await harness.runFeature('assist', '');
+    assert.equal(harness.dispatched.length, 0, 'no request is sent without a screen or conversation');
+    const error = harness.events.find((event) => event.channel === 'llm:error');
+    assert.ok(error, 'the user is told why Assist cannot run');
+    assert.match(error.payload.message, /text-only and there is no conversation yet/i);
+    assert.equal(harness.events.some((event) => event.channel === 'status' && /without a screenshot/i.test(event.payload.message)), false, 'no contradictory continue-without-a-screenshot notice is shown');
   } finally {
     harness.cleanup();
   }

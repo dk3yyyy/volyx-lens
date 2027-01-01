@@ -3509,11 +3509,13 @@ async function runFeature(mode, userText, {
     let savedTaskImageCount = 0;
     let omittedTaskImageCount = 0;
     let savedTaskSelection = null;
+    const hasConversation = orderedTranscript.some((turn) => String((turn && turn.text) || '').trim());
     const screenPlan = planScreenInput({
       mode,
       needsScreen,
       supportsVision: llm.supportsVision,
-      providerLabel: llm.model ? `${llm.label} ${llm.model}` : llm.label
+      providerLabel: llm.model ? `${llm.label} ${llm.model}` : llm.label,
+      hasConversation
     });
     if (screenPlan.error) {
       if (isCurrent()) send('llm:error', { message: screenPlan.error });
