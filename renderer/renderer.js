@@ -1383,7 +1383,11 @@
 
   
 $('#meeting-notes-generate').addEventListener('click', async () => {
-    if (!meetingDetail) return;
+    if (!meetingDetail || meetingNotesGenerating) return;
+    // Hold the id: the pane can be closed or switched to another meeting while
+    // the provider is working, and the slow path must not touch the new one.
+    const requestedId = meetingDetail.id;
+    const stillOpen = () => !!meetingDetail && meetingDetail.id === requestedId;
     const button = $('#meeting-notes-generate');
     const memoryButton = $('#meeting-memory-save');
     const original = button.textContent;
@@ -1396,7 +1400,8 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     try {
       let confirmed = false;
       for (;;) {
-        const result = await volyxLens.historyRecap(meetingDetail.id, confirmed);
+        const result = await volyxLens.historyRecap(requestedId, confirmed);
+        if (!stillOpen()) break;
         if (result && result.ok) {
           meetingNotesText = result.text || '';
           meetingDetail = { ...meetingDetail, notes: result.notes };
