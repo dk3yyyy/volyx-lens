@@ -3382,11 +3382,16 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     }
 
     const setResult = await volyxLens.shortcutsSet(id, raw);
-    if (stale()) return;
     if (setResult && setResult.ok) {
+      // The main process applied the change even if the user dismissed or
+      // moved to another row while the call was in flight, so the status list
+      // it returned is still the truth for every row. Refresh it, but only
+      // cancel the rebind if this is still the one that was armed.
       renderShortcutStatus(setResult.status);
-      cancelRebind();
+      if (!stale()) cancelRebind();
+      return;
     }
+    if (stale()) return;
   }
 
   async function refreshShortcutStatus({ retry = false } = {}) {
