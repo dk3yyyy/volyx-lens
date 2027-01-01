@@ -2989,6 +2989,15 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     $('#context-egress-detail').textContent = egress;
   }
 
+  // A rejected change can mean secure storage disappeared mid-session. Re-read
+  // the summary so Settings shows the lock and disables the document controls.
+  async function refreshPersonalContextSummary() {
+    try {
+      personalContext = await volyxLens.personalContextGet();
+      renderPersonalContext();
+    } catch {}
+  }
+
   function renderWorkspaceIndex() {
     const list = $('#workspace-index-list');
     list.replaceChildren();
@@ -4312,6 +4321,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       if (!result.canceled) showStatus(`${kind === 'resume' ? 'Resume' : 'Job description'} imported locally.`);
     } catch (error) {
       showStatus(error && error.message ? error.message : 'The document could not be imported.');
+      await refreshPersonalContextSummary();
     } finally {
       button.textContent = original;
       if (!(personalContext && personalContext.locked)) button.disabled = false;
@@ -4351,7 +4361,10 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       personalContext = await volyxLens.personalContextRemove(kind);
       renderPersonalContext();
       showStatus(`${label} removed from Volyx Lens.`);
-    } catch (error) { showStatus(error && error.message ? error.message : 'The document could not be removed.'); }
+    } catch (error) {
+      showStatus(error && error.message ? error.message : 'The document could not be removed.');
+      await refreshPersonalContextSummary();
+    }
   }));
   for (const kind of ['resume', 'jobDescription']) {
     $(`#context-${kind}-enabled`).addEventListener('change', async (event) => {
@@ -4361,7 +4374,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
         renderPersonalContext();
       } catch (error) {
         showStatus(error && error.message ? error.message : 'Personal context could not be updated.');
-        renderPersonalContext();
+        await refreshPersonalContextSummary();
       }
     });
   }

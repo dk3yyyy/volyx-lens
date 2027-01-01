@@ -60,3 +60,46 @@ test('personal context copied from an incompatible app identity fails closed', (
   assert.deepEqual(locked.getEnabledDocuments(), []);
   assert.throws(() => locked.removeDocument('resume'), /locked/i);
 });
+
+test('an encrypted personal context survives the keyring disappearing mid-session', () => {
+  const directory = temporaryDirectory();
+  let available = true;
+  const safeStorage = {
+    isEncryptionAvailable: () => available,
+    encryptString: (value) => Buffer.from(`sealed:${value}`, 'utf8'),
+    decryptString: (buffer) => String(buffer).replace(/^sealed:/, ''),
+  };
+  const store = createPersonalContextStore({ userDataPath: directory, safeStorage });
+  store.importDocument('resume', { name: 'resume.txt', text: 'Private employment history' });
+  const file = path.join(directory, 'personal-context.json');
+  const before = fs.readFileSync(file, 'utf8');
+  const beforeRecord = JSON.parse(before);
+  assert.equal(beforeRecord.mode, 'safeStorage');
+
+  available = false;
+  assert.throws(() => store.setEnabled('resume', false), /locked/i);
+  assert.throws(() => store.removeDocument('resume'), /locked/i);
+  assert.equal(fs.readFileSync(file, 'utf8'), before, 'the sealed record must not be overwritten');
+
+  const reopened = createPersonalContextStore({ userDataPath: directory, safeStorage: secureStorage() });
+  assert.equal(reopened.getSummary().documents.resume.present, true);
+  assert.equal(reopened.getSummary().locked, false);
+  assert.equal(reopened.getEnabledDocuments()[0].text, 'Private employment history');
+});
+
+test('a keyring drop mid-session refuses the change without mutating the visible summary', () => {
+  const directory = temporaryDirectory();
+  const storage = secureStorage();
+  const store = createPersonalContextStore({ userDataPath: directory, safeStorage: storage });
+  store.importDocument('resume', { name: 'resume.txt', text: 'Private employment history' });
+  storage.isEncryptionAvailable = () => false;
+
+  assert.throws(() => store.importDocument('jobDescription', { name: 'jd.txt', text: 'New role text' }), /locked/i);
+  assert.throws(() => store.setEnabled('resume', false), /locked/i);
+  const summary = store.getSummary();
+  assert.equal(summary.locked, true);
+  assert.equal(summary.documents.resume.present, true);
+  assert.equal(summary.documents.resume.enabled, true, 'the rejected enable change is not reported');
+  assert.equal(summary.documents.jobDescription.present, false, 'the rejected document is not reported as present');
+  assert.equal(summary.documents.resume.name, 'resume.txt', 'the earlier document is still what the summary shows');
+});

@@ -48,6 +48,13 @@ function createPersonalContextStore({ userDataPath, safeStorage }) {
   function save() {
     load();
     if (locked) throw new Error('Personal context is locked by the operating system. Unlock secure storage and restart Volyx Lens before changing documents.');
+    if (persistedRecord && persistedRecord.mode === 'safeStorage' && !vault.isSecure()) {
+      // Never replace a sealed record with an empty memory-only one: when the
+      // keyring disappears mid-session the documents are still recoverable once
+      // it returns, but overwriting now would destroy them permanently.
+      locked = true;
+      throw new Error('Personal context is locked by the operating system. Unlock secure storage and restart Volyx Lens before changing documents.');
+    }
     const values = {};
     for (const kind of KINDS) {
       if (documents[kind]) values[kind] = JSON.stringify(documents[kind]);
@@ -60,6 +67,19 @@ function createPersonalContextStore({ userDataPath, safeStorage }) {
     try { fs.chmodSync(file, 0o600); } catch {}
     persistedRecord = record;
     locked = record.mode === 'safeStorage' && !vault.isSecure();
+  }
+
+  // Callers check this before mutating `documents`; the same guard in save()
+  // stays as the last line of defence for any future write path. Checking
+  // first keeps summary() and getEnabledDocuments() from reporting a change
+  // that save() then refuses because the keyring vanished mid-session.
+  function ensureWritable() {
+    load();
+    if (locked) throw new Error('Personal context is locked by the operating system.');
+    if (persistedRecord && persistedRecord.mode === 'safeStorage' && !vault.isSecure()) {
+      locked = true;
+      throw new Error('Personal context is locked by the operating system. Unlock secure storage and restart Volyx Lens before changing documents.');
+    }
   }
 
   function summary() {
@@ -89,24 +109,21 @@ function createPersonalContextStore({ userDataPath, safeStorage }) {
 
   return {
     importDocument(kind, document) {
-      load();
-      if (locked) throw new Error('Personal context is locked by the operating system.');
+      ensureWritable();
       documents[kind] = normalizeDocument(kind, document);
       save();
       return summary();
     },
     removeDocument(kind) {
-      load();
       if (!KINDS.includes(kind)) throw new Error('Unsupported personal-context document type.');
-      if (locked) throw new Error('Personal context is locked by the operating system.');
+      ensureWritable();
       delete documents[kind];
       save();
       return summary();
     },
     setEnabled(kind, enabled) {
-      load();
       if (!KINDS.includes(kind)) throw new Error('Unsupported personal-context document type.');
-      if (locked) throw new Error('Personal context is locked by the operating system.');
+      ensureWritable();
       if (!documents[kind]) throw new Error('Import the document before enabling it.');
       documents[kind].enabled = !!enabled;
       save();

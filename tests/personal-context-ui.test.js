@@ -66,6 +66,24 @@ test('personal-context IPC is narrow and file paths remain in the main process',
   assert.match(main, /handleTrusted\('personal-context:remove'/);
 });
 
+test('Settings refreshes to the locked state after a rejected personal-context change', () => {
+  const helperStart = renderer.indexOf('async function refreshPersonalContextSummary()');
+  assert.ok(helperStart > 0, 'the summary refresh helper exists');
+  const helper = renderer.slice(helperStart, helperStart + 300);
+  assert.match(helper, /personalContext = await volyxLens\.personalContextGet\(\);/);
+  assert.match(helper, /renderPersonalContext\(\);/);
+  for (const message of [
+    'The document could not be imported.',
+    'The document could not be removed.',
+    'Personal context could not be updated.',
+  ]) {
+    const at = renderer.indexOf(message);
+    assert.ok(at > 0, message);
+    assert.match(renderer.slice(at, at + 320), /await refreshPersonalContextSummary\(\);/,
+      'the summary is refreshed after this rejected change');
+  }
+});
+
 test('answer generation discloses and safely injects only selected personal context', () => {
   assert.match(main, /buildPersonalContext\(personalContextStore\.getEnabledDocuments\(\)/);
   assert.match(main, /contextSources: personalContext\.sources/);
