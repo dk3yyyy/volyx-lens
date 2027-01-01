@@ -152,6 +152,19 @@ function fingerprint(turns) {
   return { count: normalized.length, lastId: last.id, lastTs: last.ts, contentHash: digest.digest('hex') };
 }
 
+// A stored cleaned copy describes one exact set of turns. Length alone is not
+// enough: once a record sits at MAX_RECORD_TURNS an append trims one turn and
+// adds another, leaving the count unchanged while the text moved on. A copy
+// that carries a sourceHash must match the turns it would be shown beside; a
+// legacy copy without one keeps the length check get() already applies.
+function cleanedDescribesTurns(cleaned, turns) {
+  if (!Array.isArray(cleaned && cleaned.texts) || !turns.length) return false;
+  if (cleaned.texts.length !== turns.length) return false;
+  if (!cleaned.sourceHash) return true;
+  const current = fingerprint(turns);
+  return Boolean(current) && cleaned.sourceHash === current.contentHash;
+}
+
 // The shape every read path agrees on: an object (never an array) carrying a
 // turns array. Import and recovery already enforced this; list() and get() did not.
 function isRecordShape(value) {
@@ -291,19 +304,22 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
       }
     }
     if (timed.length <= MAX_RECORDS) return { removed: 0 };
-    // Rank by the same key list() sorts by. mtime alone drifts from it: an
-    // append keeps the record's original mtime, and restored records carry the
-    // endedAt from their backup. mtime is only the tiebreaker.
-    const rank = (entry) => (entry.endedAt === null ? entry.mtimeMs : entry.endedAt);
+    // Rank by the same key list() sorts by. list() treats a missing endedAt as
+    // 0 (last), so ranking it by mtime would let a legacy record outrank one the
+    // UI shows as newer. mtime is only the tiebreaker.
+    const rank = (entry) => (entry.endedAt === null ? 0 : entry.endedAt);
     timed.sort((a, b) => (rank(b) - rank(a)) || (b.mtimeMs - a.mtimeMs));
     const keep = new Set(timed.slice(0, MAX_RECORDS).map((entry) => entry.name));
     // The record just written by finalize() must never be the one evicted: the
     // caller reports it as saved and starts appending to it. It takes the slot
     // of the lowest-ranked record that would otherwise have been kept, so the
-    // cap still holds.
+    // cap still holds. Only do that when the record is actually in the candidate
+    // list; if it vanished or is unreadable there is no slot to give it and
+    // evicting another meeting would just leave the store under the cap.
     if (protectId) {
       const protectedName = path.basename(recordPath(protectId));
-      if (!keep.has(protectedName)) {
+      const protectedIndexed = timed.some((entry) => entry.name === protectedName);
+      if (!keep.has(protectedName) && protectedIndexed) {
         const lowestKept = timed.slice(0, MAX_RECORDS).pop();
         if (lowestKept && lowestKept.name !== protectedName) keep.delete(lowestKept.name);
         keep.add(protectedName);
@@ -357,8 +373,8 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
         turnCount: mergedTurns.length,
         turns: mergedTurns,
         // A cleaned copy describes these exact turns; when a rewrite changes
-        // their number the stored copy no longer applies to them.
-        cleaned: Array.isArray(existing.cleaned && existing.cleaned.texts) && existing.cleaned.texts.length === mergedTurns.length ? existing.cleaned : null,
+        // them the stored copy no longer applies to them.
+        cleaned: cleanedDescribesTurns(existing.cleaned, mergedTurns) ? existing.cleaned : null,
         suppressedYouSegments: nextSuppressed,
       };
       writeRecord(target, merged, stat);
@@ -384,8 +400,8 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
       turnCount: mergedTurns.length,
       turns: mergedTurns,
       // A cleaned copy describes these exact turns; when an append changes
-      // their number the stored copy no longer applies to them.
-      cleaned: Array.isArray(existing.cleaned && existing.cleaned.texts) && existing.cleaned.texts.length === mergedTurns.length ? existing.cleaned : null,
+      // them the stored copy no longer applies to them.
+      cleaned: cleanedDescribesTurns(existing.cleaned, mergedTurns) ? existing.cleaned : null,
       // The live list is authoritative: restoring a line removes its hidden
       // copy, and the same bounded list is checkpointed on later stops.
       suppressedYouSegments: nextSuppressed,
@@ -1202,6 +1218,7 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
     updateParticipant,
     updateDiarization,
     clearCleaned,
+    prune,
     pruneOlderThan,
     recordPath,
     fingerprint,
