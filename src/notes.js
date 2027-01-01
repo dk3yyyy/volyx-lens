@@ -20,9 +20,12 @@ function notesHeaderLabel(line) {
   return String(line || '')
     .trim()
     .replace(/^#{1,6}\s*/, '')
+    // A colon can sit inside or outside the closing emphasis: "**Key Points:**"
+    // and "**Key Points**:". Strip it before and after the emphasis markers.
+    .replace(/\s*:\s*$/, '')
     .replace(/^[*_`~]+/, '')
     .replace(/[*_`~]+$/, '')
-    .replace(/\s*:$/, '')
+    .replace(/\s*:\s*$/, '')
     .trim();
 }
 

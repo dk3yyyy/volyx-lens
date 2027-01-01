@@ -87,3 +87,17 @@ test('parseNotes recognizes bold and heading-style section labels', () => {
   assert.deepStrictEqual(n.keyPoints, ['launch Friday']);
   assert.deepStrictEqual(n.actionItems, ['send release notes']);
 });
+
+test('parseNotes handles a colon placed outside the closing emphasis', () => {
+  const n = parseNotes([
+    '**Meeting Summary**:',
+    'Ship Friday.',
+    '**Key Points**:',
+    '- launch Friday',
+    '**Action Items**:',
+    '- send release notes',
+  ].join('\n'));
+  assert.strictEqual(n.summary, 'Ship Friday.');
+  assert.deepStrictEqual(n.keyPoints, ['launch Friday']);
+  assert.deepStrictEqual(n.actionItems, ['send release notes']);
+});

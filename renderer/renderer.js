@@ -1459,17 +1459,20 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
 
   $('#meeting-memory-save').addEventListener('click', async () => {
     if (!meetingDetail || !meetingDetail.notes) return;
+    const requestedId = meetingDetail.id;
+    const stillOpen = () => !!meetingDetail && meetingDetail.id === requestedId;
     const button = $('#meeting-memory-save');
     button.disabled = true;
     try {
-      const result = await volyxLens.meetingMemorySave(meetingDetail.id);
+      const result = await volyxLens.meetingMemorySave(requestedId);
+      if (!stillOpen()) return;
       meetingDetail = { ...meetingDetail, memory: result.memory };
       button.textContent = 'Update saved memory';
       showStatus(result.created ? 'Meeting notes saved to inspectable memory.' : 'Saved memory updated from meeting notes.');
     } catch (error) {
-      showStatus(error && error.message ? error.message : 'Meeting notes could not be saved to memory.');
+      if (stillOpen()) showStatus(error && error.message ? error.message : 'Meeting notes could not be saved to memory.');
     } finally {
-      button.disabled = false;
+      if (stillOpen()) button.disabled = false;
     }
   });
 
