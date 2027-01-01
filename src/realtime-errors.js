@@ -4,10 +4,9 @@
 // Deepgram channels all funnel through here so error codes stay consistent
 // across providers. Raw error code/type/message text is mapped to a stable
 // error object carrying code, message, and channel; provider-specific wording
-// and the Deepgram rate-limit check are supplied as options.
+// is supplied as an option.
 function classifyRealtimeError(error, channel, {
   providerLabel = 'Realtime transcription',
-  includeRateLimit = false,
 } = {}) {
   const candidate = [error && error.code, error && error.type, error && error.message]
     .filter(Boolean)
@@ -16,7 +15,9 @@ function classifyRealtimeError(error, channel, {
   // Rate limits must be checked before the generic auth branch: a 429 payload
   // often mentions the credential that was throttled ("Rate limit exceeded for
   // token abc"), and must not be reported as an authentication failure.
-  if (includeRateLimit && /(429|rate.?limit|too many requests)/.test(candidate)) {
+  // Every provider's 429 is transient. This check must run before the generic
+  // token match for all channels, not only Deepgram/Azure Speech.
+  if (/(429|rate.?limit|too many requests)/.test(candidate)) {
     return { code: 'realtime_rate_limited', message: `${providerLabel} rate limit was reached.`, channel };
   }
   if (/(auth|token|api.?key|401|403)/.test(candidate)) {

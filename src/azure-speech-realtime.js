@@ -104,7 +104,6 @@ function parseAzureSpeechMessage(data) {
 
 const cleanAzureSpeechError = (error, channel) => classifyRealtimeError(error, channel, {
   providerLabel: 'Azure AI Speech',
-  includeRateLimit: true,
 });
 
 class AzureSpeechRealtimeChannel {

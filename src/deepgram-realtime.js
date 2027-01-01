@@ -68,8 +68,8 @@ function buildDeepgramOptions({ model = DEFAULT_MODEL, language = '', sampleRate
 }
 
 // Thin provider-tuned alias to the shared classifier in realtime-errors.js;
-// Deepgram adds a rate-limit category and uses its own provider wording.
-const sanitizeDeepgramError = (error, channel) => classifyRealtimeError(error, channel, { providerLabel: 'Deepgram transcription', includeRateLimit: true });
+// Deepgram supplies its own provider wording.
+const sanitizeDeepgramError = (error, channel) => classifyRealtimeError(error, channel, { providerLabel: 'Deepgram transcription' });
 
 class DeepgramRealtimeChannel {
   constructor({

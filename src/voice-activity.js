@@ -30,8 +30,9 @@ class VoiceActivityDetector {
 
   push(pcm) {
     const buffer = Buffer.isBuffer(pcm) ? pcm : Buffer.from(pcm || []);
-    const durationMs = this.sampleRate > 0 ? (buffer.length / 2 / this.sampleRate) * 1000 : 0;
-    const level = buffer.length >= 2 ? rms16(buffer) : 0;
+    const sampleCount = Math.floor(buffer.length / 2);
+    const durationMs = this.sampleRate > 0 ? (sampleCount / this.sampleRate) * 1000 : 0;
+    const level = sampleCount >= 1 ? rms16(buffer) : 0;
     const startThreshold = Math.max(this.threshold, this.noiseFloor * this.noiseMultiplier);
     const continueThreshold = Math.max(this.threshold * this.releaseThresholdRatio, this.noiseFloor * 1.5);
     const speaking = level >= (this.active ? continueThreshold : startThreshold);
