@@ -95,6 +95,24 @@ test('a URL with an em dash stays intact', () => {
   );
 });
 
+test('tilde fences are copied byte for byte like backtick fences', () => {
+  const input = 'Run — this.\n~~~sh\necho "hi — there" “x”\n~~~\nDone — that.';
+  assert.equal(
+    normalizeAnswerText(input),
+    'Run, this.\n~~~sh\necho "hi — there" “x”\n~~~\nDone, that.',
+  );
+});
+
+test('an inline code span that wraps to the next line stays byte-exact', () => {
+  const input = 'Use `git log —\n--oneline` then — stop.';
+  assert.equal(
+    normalizeAnswerText(input),
+    'Use `git log —\n--oneline` then, stop.',
+  );
+  assert.equal(normalizeAnswerText('Use `git log —\n--oneline'), 'Use `git log, \n--oneline',
+    'without a closing backtick the run is literal prose');
+});
+
 test('an indented code block is preserved while surrounding prose is normalised', () => {
   const block = [
     '    git log --oneline — file  --stat',

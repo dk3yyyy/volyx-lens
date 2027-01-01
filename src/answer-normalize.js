@@ -26,17 +26,32 @@ const ANY_DASH = /[\u2014\u2013]/g;
 const CURLY_DOUBLE_QUOTES = /[\u201C\u201D]/g;
 const CURLY_SINGLE_QUOTES = /[\u2018\u2019]/g;
 
-// A fence opens with three or more backticks at the start of a line, optionally
-// indented (models indent fences inside list items), optionally followed by a
-// language tag or other info string. The info string may not contain a
-// backtick, which is how CommonMark tells a fence from a prose line that opens
-// with an inline code span.
-const FENCE_OPEN = /^[ \t]*(`{3,})[^`\r\n]*\r?$/;
+// A fence opens with three or more backticks or tildes at the start of a line,
+// optionally indented (models indent fences inside list items), optionally
+// followed by a language tag or other info string. A backtick fence's info
+// string may not contain a backtick, which is how CommonMark tells a fence from
+// a prose line that opens with an inline code span. Tilde fences allow backticks
+// in their info string.
+function parseFenceOpen(line) {
+  const match = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(String(line).replace(/\r$/, ''));
+  if (!match) return null;
+  const marker = match[1];
+  if (marker[0] === '`' && match[2].includes('`')) return null;
+  return { char: marker[0], width: marker.length };
+}
 
-// A fence closes on a line that is nothing but backticks and whitespace. The
-// closing run must be at least as long as the opening one, so a three-backtick
-// line inside a four-backtick fence is content, not a closing delimiter.
-const FENCE_CLOSE = /^[ \t]*(`{3,})[ \t\r]*$/;
+// A fence closes on a line that is nothing but the same fence character and
+// whitespace. The closing run must be at least as long as the opening one, so a
+// three-backtick line inside a four-backtick fence is content, not a delimiter.
+function isFenceClose(line, fence) {
+  if (!fence) return false;
+  const trimmed = String(line).trim();
+  if (trimmed.length < fence.width) return false;
+  for (const character of trimmed) {
+    if (character !== fence.char) return false;
+  }
+  return true;
+}
 
 // A markdown table row: pipes at both ends. Column padding is significant, and
 // a lone dash cell is an empty placeholder rather than punctuation, so the
@@ -111,6 +126,40 @@ function findClosingRun(body, from, width) {
     index = body.indexOf('`', end);
   }
   return -1;
+}
+
+// The first backtick run on this line that has no same-line closer. It may
+// still be closed by a later line (CommonMark code spans can span a line break).
+function findUnclosedInlineOpener(body) {
+  let pos = 0;
+  const unmatchedWidths = new Set();
+  while (pos < body.length) {
+    const tick = nextBacktickRun(body, pos);
+    if (!tick) return null;
+    const { width } = tick;
+    if (unmatchedWidths.has(width)) {
+      pos = tick.index + width;
+      continue;
+    }
+    const close = findClosingRun(body, tick.index + width, width);
+    if (close === -1) return { index: tick.index, width };
+    pos = close + width;
+  }
+  return null;
+}
+
+// A code span cannot cross a blank line, a fence, or a table row: those end the
+// paragraph that could contain it.
+function findInlineCloseInFollowingLines(lines, fromLine, width) {
+  for (let index = fromLine; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (!line.trim()) return null;
+    if (parseFenceOpen(line)) return null;
+    if (TABLE_ROW.test(line)) return null;
+    const close = findClosingRun(line, 0, width);
+    if (close !== -1) return { line: index, index: close };
+  }
+  return null;
 }
 
 // Split a line body into prose and protected runs, in one left-to-right pass,
@@ -198,7 +247,7 @@ function normalizeAnswerText(text) {
   if (text === '') return '';
 
   const lines = text.split('\n');
-  let openFenceWidth = 0;
+  let openFence = null;
   // An indented code block stays open across blank lines and ends at the next
   // line that is not indented, the way Markdown reads it.
   let inIndentedCode = false;
@@ -206,15 +255,14 @@ function normalizeAnswerText(text) {
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
 
-    if (openFenceWidth !== 0) {
-      const close = FENCE_CLOSE.exec(line);
-      if (close && close[1].length >= openFenceWidth) openFenceWidth = 0;
+    if (openFence) {
+      if (isFenceClose(line, openFence)) openFence = null;
       continue;
     }
 
-    const open = FENCE_OPEN.exec(line);
+    const open = parseFenceOpen(line);
     if (open) {
-      openFenceWidth = open[1].length;
+      openFence = open;
       inIndentedCode = false;
       continue;
     }
@@ -235,6 +283,24 @@ function normalizeAnswerText(text) {
     // Column padding and a lone dash cell are table structure, not prose.
     if (TABLE_ROW.test(line)) continue;
 
+    // A code span opened here and closed on a later line must survive byte for
+    // byte, including the line break inside it.
+    const indent = /^[ \t]*/.exec(line)[0];
+    const body = line.slice(indent.length);
+    const opener = findUnclosedInlineOpener(body);
+    if (opener) {
+      const close = findInlineCloseInFollowingLines(lines, i + 1, opener.width);
+      if (close) {
+        const openAt = indent.length + opener.index;
+        lines[i] = normalizeProseLine(line.slice(0, openAt)) + line.slice(openAt);
+        const closingLine = lines[close.line];
+        const closeEnd = close.index + opener.width;
+        lines[close.line] = closingLine.slice(0, closeEnd) + normalizeProseLine(closingLine.slice(closeEnd));
+        i = close.line;
+        continue;
+      }
+    }
+
     lines[i] = normalizeProseLine(line);
   }
 
@@ -244,4 +310,13 @@ function normalizeAnswerText(text) {
   return lines.join('\n');
 }
 
-module.exports = { normalizeAnswerText };
+module.exports = {
+  normalizeAnswerText,
+  normalizeProseLine,
+  parseFenceOpen,
+  isFenceClose,
+  findUnclosedInlineOpener,
+  findClosingRun,
+  TABLE_ROW,
+  INDENTED_CODE,
+};

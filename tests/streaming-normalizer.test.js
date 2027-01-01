@@ -59,3 +59,27 @@ test('an empty stream produces nothing', () => {
   assert.equal(stream.finish(), '');
   assert.equal(stream.text(), '');
 });
+
+test('streaming follows the whole-answer rules for fences, indented text, tables, and multi-line code', () => {
+  const fixtures = [
+    'Run — this.\n~~~sh\necho "hi — there" “x”\n~~~\nDone — that.\n',
+    'The plan — as agreed\n    ships Friday — morning.\n',
+    '| Owner | — |\n|-------|---|\nAfter — table.\n',
+    '```npm test — --watch``` — now\nNext prose — line\n',
+    'Use `git log —\n--oneline` then — stop.\n',
+    '```js\nconst a = 1 — 2;\n```\nClosing — line.\n',
+    'Start — here.\n\n    indented — code\n\nEnd — here.\n',
+  ];
+  for (const answer of fixtures) {
+    const chunked = feed([...answer.match(/[\s\S]{1,4}/g)]);
+    assert.equal(chunked.painted, normalizeAnswerText(answer), JSON.stringify(answer));
+    assert.equal(chunked.text, chunked.painted);
+  }
+});
+
+test('an inline code span split across chunks is held until its closing line', () => {
+  const stream = createStreamingNormalizer();
+  assert.equal(stream.push('Use `git log —\n'), '', 'the open span holds the line');
+  assert.equal(stream.push('--oneline` then — stop.\n'), 'Use `git log —\n--oneline` then, stop.\n');
+  assert.equal(stream.finish(), '');
+});
