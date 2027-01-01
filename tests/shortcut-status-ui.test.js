@@ -39,3 +39,15 @@ test('shortcut fallbacks preserve Assist, Solve, Add screen, and emergency quit 
   assert.match(main, /id: 'task-context',[^\n]*accelerator: 'CommandOrControl\+Shift\+C'/);
   assert.match(main, /id: 'quit',[^\n]*accelerator: 'CommandOrControl\+Shift\+X'/);
 });
+
+test('closing Settings cancels an armed rebind, including one waiting on validation', () => {
+  const close = renderer.indexOf('function hideSettingsAndRestoreFocus()');
+  assert.ok(close > 0, 'the close helper is present');
+  assert.match(renderer.slice(close, close + 400), /cancelRebind\(\);/);
+  const handler = renderer.slice(renderer.indexOf('async function handleRebindKeydown'));
+  assert.match(handler, /const id = rebindingId;/, 'the handler pins the shortcut it is rebinding');
+  assert.match(handler, /const generation = rebindGeneration;/, 'and the rebind generation');
+  assert.equal((handler.match(/if \(stale\(\)\) return;/g) || []).length, 2, 'both awaited results are discarded when the rebind was cancelled');
+  assert.match(handler, /shortcutsValidate\(id, raw\)/);
+  assert.match(handler, /shortcutsSet\(id, raw\)/);
+});

@@ -3279,9 +3279,11 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
 
   let rebindingId = null;
   let rebindKeyDown = null;
+  let rebindGeneration = 0;
 
   function startRebind(id) {
     if (rebindingId) cancelRebind();
+    rebindGeneration += 1;
     rebindingId = id;
     rebindKeyDown = (event) => handleRebindKeydown(event);
     const row = document.querySelector(`.shortcut-status-row[data-shortcut="${id}"]`);
@@ -3293,6 +3295,10 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
   }
 
   function cancelRebind() {
+    // Bump even when nothing is armed: a validation request that is still in
+    // flight belongs to the old generation and must not touch the UI or remap
+    // a shortcut that was armed afterwards.
+    rebindGeneration += 1;
     if (!rebindingId) return;
     const prevId = rebindingId;
     rebindingId = null;
@@ -3304,7 +3310,10 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
   }
 
   async function handleRebindKeydown(event) {
-    if (!rebindingId) return;
+    const id = rebindingId;
+    if (!id) return;
+    const generation = rebindGeneration;
+    const stale = () => rebindingId !== id || generation !== rebindGeneration;
     event.preventDefault();
     event.stopPropagation();
 
@@ -3322,9 +3331,10 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     else if (key.length === 1) key = key.toUpperCase();
     const raw = [...modifiers, key].join('+');
 
-    const result = await volyxLens.shortcutsValidate(rebindingId, raw);
+    const result = await volyxLens.shortcutsValidate(id, raw);
+    if (stale()) return;
     if (!result.ok) {
-      const row = document.querySelector(`.shortcut-status-row[data-shortcut="${rebindingId}"]`);
+      const row = document.querySelector(`.shortcut-status-row[data-shortcut="${id}"]`);
       if (row) {
         let errorEl = row.querySelector('.shortcut-row-error');
         if (!errorEl) {
@@ -3337,7 +3347,8 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       return;
     }
 
-    const setResult = await volyxLens.shortcutsSet(rebindingId, raw);
+    const setResult = await volyxLens.shortcutsSet(id, raw);
+    if (stale()) return;
     if (setResult && setResult.ok) {
       renderShortcutStatus(setResult.status);
       cancelRebind();
