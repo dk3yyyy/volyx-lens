@@ -62,3 +62,54 @@ test('a bare 429 with no body still reads as a rate limit', () => {
   assert.match(sanitizeProviderError(error), /rate-limiting requests/i);
   assert.match(sanitizeProviderError(error), /Wait a moment/i);
 });
+
+test('Gemini per-minute RESOURCE_EXHAUSTED keeps its retry delay and is not billing exhaustion', () => {
+  const error = Object.assign(new Error(JSON.stringify({
+    error: {
+      code: 429,
+      message: "Quota exceeded for quota metric 'Generate Content API requests per minute' and limit 'GenerateContentRequestsPerMinutePerProjectPerRegion'",
+      status: 'RESOURCE_EXHAUSTED',
+      details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '38s' }],
+    },
+  })), { status: 429 });
+  assert.equal(isQuotaError(error), false);
+  assert.equal(isRateLimitError(error), true);
+  const message = sanitizeProviderError(error, { providerLabel: 'Gemini' });
+  assert.match(message, /rate-limiting requests/i);
+  assert.match(message, /Wait about 38 seconds/i);
+  assert.doesNotMatch(message, /quota is exhausted/i);
+});
+
+test('Gemini billing quota exhaustion still reports quota', () => {
+  const error = Object.assign(new Error(JSON.stringify({
+    error: {
+      code: 429,
+      message: 'You exceeded your current quota, please check your plan and billing details.',
+      status: 'RESOURCE_EXHAUSTED',
+    },
+  })), { status: 429 });
+  assert.equal(isQuotaError(error), true);
+  assert.equal(isRateLimitError(error), false);
+  assert.match(sanitizeProviderError(error, { providerLabel: 'Gemini' }), /quota is exhausted/i);
+});
+
+test('a keyed provider quota message with a rate-limit docs link still reports quota', () => {
+  const error = Object.assign(new Error('You exceeded your current quota, please check your plan and billing details. See https://platform.openai.com/docs/guides/rate-limits'), { status: 429 });
+  assert.equal(isQuotaError(error), true);
+  assert.equal(isRateLimitError(error), false);
+  assert.match(sanitizeProviderError(error, { providerLabel: 'OpenAI' }), /quota is exhausted/i);
+});
+
+test('explicit billing wording wins over a rate-limit docs link and retryDelay', () => {
+  const error = Object.assign(new Error(JSON.stringify({
+    error: {
+      code: 429,
+      status: 'RESOURCE_EXHAUSTED',
+      message: 'You exceeded your current quota, please check your plan and billing details. See https://ai.google.dev/gemini-api/docs/rate-limits',
+      details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '12s' }],
+    },
+  })), { status: 429 });
+  assert.equal(isQuotaError(error), true);
+  assert.equal(isRateLimitError(error), false);
+  assert.match(sanitizeProviderError(error, { providerLabel: 'Gemini' }), /quota is exhausted/i);
+});
