@@ -115,5 +115,6 @@ test('slide tracking keeps the transcript workspace visible while it is on or ha
   assert.ok(html.indexOf('id="slide-tracking-panel"') > workspace, 'the panel is inside the workspace');
   assert.match(renderer, /function slidesShowWorkspace\(\) \{\n\s*return slideTracking\.active \|\| slideTracking\.paused \|\| slideTracking\.slides\.length > 0;/);
   assert.match(renderer, /const hideWorkspace = !listeningActive && allVisibleRows\.length === 0 && !slidesShowWorkspace\(\);/);
-  assert.match(renderer, /syncWorkspaceForSlides\(slidesHadWorkspace\)/);
+  assert.match(renderer, /const syncWorkspace = \(\) => \{/);
+  assert.match(renderer, /if \(slidesHaveWorkspace !== slidesHadWorkspace && typeof renderTranscriptWorkspace === 'function'\) renderTranscriptWorkspace\(\);/);
 });

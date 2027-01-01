@@ -104,12 +104,15 @@
     return slideTracking.active || slideTracking.paused || slideTracking.slides.length > 0;
   }
 
-  function syncWorkspaceForSlides(hadWorkspace) {
-    if (hadWorkspace !== slidesShowWorkspace()) renderTranscriptWorkspace();
-  }
-
   function renderSlideTracking(value) {
-    const slidesHadWorkspace = slidesShowWorkspace();
+    const slidesHadWorkspace = slideTracking.active || slideTracking.paused || slideTracking.slides.length > 0;
+    // Called from both exits below. It is local to this function so the
+    // isolated vm harness in tests/slide-failure-state.test.js can still load
+    // renderSlideTracking on its own.
+    const syncWorkspace = () => {
+      const slidesHaveWorkspace = slideTracking.active || slideTracking.paused || slideTracking.slides.length > 0;
+      if (slidesHaveWorkspace !== slidesHadWorkspace && typeof renderTranscriptWorkspace === 'function') renderTranscriptWorkspace();
+    };
     if (value && typeof value === 'object') {
       const active = value.enabled === true && value.active === true;
       slideTracking = {
@@ -158,7 +161,7 @@
       empty.className = 'task-context-empty';
       empty.textContent = slideTracking.active ? 'Waiting for a stable slide change…' : 'No slide changes detected.';
       list.appendChild(empty);
-      syncWorkspaceForSlides(slidesHadWorkspace);
+      syncWorkspace();
       return;
     }
     for (const slide of slideTracking.slides) {
@@ -195,7 +198,7 @@
       row.appendChild(copy);
       list.appendChild(row);
     }
-    syncWorkspaceForSlides(slidesHadWorkspace);
+    syncWorkspace();
   }
 
   // Main sends one fixed clause per capture (and a state-level fallback for older
