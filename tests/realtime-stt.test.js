@@ -56,7 +56,9 @@ test('realtime channel authenticates in headers and configures a transcription s
   const connecting = channel.connect();
   const socket = FakeWebSocket.instances[0];
 
-  assert.match(socket.url, /^wss:\/\/api\.openai\.com\/v1\/realtime\?model=gpt-realtime-whisper$/);
+  assert.match(socket.url, /^wss:\/\/api\.openai\.com\/v1\/realtime\?intent=transcription$/);
+  assert.equal(socket.url.includes('model='), false);
+  assert.equal(socket.options.headers['OpenAI-Beta'], undefined);
   assert.doesNotMatch(socket.url, /test-secret-key/);
   assert.equal(socket.options.headers.Authorization, 'Bearer test-secret-key');
   socket.open();

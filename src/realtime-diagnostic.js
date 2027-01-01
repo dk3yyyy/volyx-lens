@@ -2,6 +2,7 @@ const WebSocket = require('ws');
 const { resolveRealtimeTranscription, normalizeTranscriptionLanguage } = require('./provider-config');
 const { buildRealtimeConnection, RealtimeTranscriptionManager } = require('./realtime-stt');
 const { DeepgramRealtimeChannel } = require('./deepgram-realtime');
+const { AzureSpeechRealtimeChannel, buildAzureSpeechUrl } = require('./azure-speech-realtime');
 const { AUDIO_SAMPLE_RATE } = require('./audio-config');
 
 function redact(value, secrets = []) {
@@ -66,6 +67,40 @@ function runRealtimeDiagnostic({ settings, WebSocketImpl = WebSocket, DeepgramCl
         stage: 'session',
         code: 'session_accepted',
         message: 'Deepgram endpoint, authentication, model, and streaming settings were accepted.',
+        elapsedMs: Date.now() - startedAt,
+      }))
+      .catch((error) => ({
+        ...base,
+        ok: false,
+        stage: 'connection',
+        code: 'connection_failed',
+        message: redact(error.message, [resolved.apiKey]),
+        elapsedMs: Date.now() - startedAt,
+      }))
+      .finally(() => channel.close());
+  }
+
+  if (resolved.provider === 'azureSpeech') {
+    // Azure AI Speech is a different protocol from the OpenAI Realtime path,
+    // so it gets its own channel rather than buildRealtimeConnection.
+    const channel = new AzureSpeechRealtimeChannel({
+      apiKey: resolved.apiKey,
+      channel: 'you',
+      region: resolved.region,
+      language: safeSettings.transcription?.language || 'auto',
+      phrases: resolved.phrases,
+      sampleRate: AUDIO_SAMPLE_RATE,
+      connectTimeoutMs: timeoutMs,
+      flushGraceMs: 0,
+      WebSocketImpl,
+    });
+    return channel.connect()
+      .then(() => ({
+        ...base,
+        ok: true,
+        stage: 'session',
+        code: 'session_accepted',
+        message: 'Azure AI Speech endpoint, region, and key were accepted and the connection opened.',
         elapsedMs: Date.now() - startedAt,
       }))
       .catch((error) => ({
@@ -217,8 +252,12 @@ class LiveRealtimeDiagnostic {
     this.resolved = resolveRealtimeTranscription(this.settings);
     this.startedAt = Date.now();
     try {
-      const connection = this.resolved.ready && this.resolved.provider !== 'deepgram' ? buildRealtimeConnection(this.resolved) : null;
-      this.endpointHost = this.resolved.provider === 'deepgram' ? 'api.deepgram.com' : (connection ? new URL(connection.url).hostname : '');
+      if (this.resolved.ready && this.resolved.provider === 'azureSpeech') {
+        this.endpointHost = new URL(buildAzureSpeechUrl({ region: this.resolved.region })).hostname;
+      } else {
+        const connection = this.resolved.ready && this.resolved.provider !== 'deepgram' ? buildRealtimeConnection(this.resolved) : null;
+        this.endpointHost = this.resolved.provider === 'deepgram' ? 'api.deepgram.com' : (connection ? new URL(connection.url).hostname : '');
+      }
     } catch { this.endpointHost = ''; }
   }
 
@@ -240,6 +279,8 @@ class LiveRealtimeDiagnostic {
       apiKey: this.resolved.apiKey,
       provider: this.resolved.provider,
       endpoint: this.resolved.endpoint,
+      region: this.resolved.region,
+      phrases: this.resolved.phrases,
       model: this.resolved.model,
       language: transcription.language || '',
       delay: transcription.delay || 'low',

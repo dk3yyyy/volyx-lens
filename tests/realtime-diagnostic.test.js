@@ -107,6 +107,73 @@ test('diagnostic fails configuration before opening a socket', async () => {
   assert.equal(FakeWebSocket.instances.length, 0);
 });
 
+class AzureSpeechFakeSocket extends EventEmitter {
+  static OPEN = 1;
+  static CONNECTING = 0;
+  static CLOSED = 3;
+  static instances = [];
+
+  constructor(url, options) {
+    super();
+    this.url = url;
+    this.options = options;
+    this.readyState = AzureSpeechFakeSocket.CONNECTING;
+    this.sent = [];
+    AzureSpeechFakeSocket.instances.push(this);
+  }
+
+  open() { this.readyState = AzureSpeechFakeSocket.OPEN; this.emit('open'); }
+  send(value) { this.sent.push(value); }
+  close(code = 1000) { this.readyState = AzureSpeechFakeSocket.CLOSED; this.emit('close', code, Buffer.from('closed')); }
+  terminate() { this.readyState = AzureSpeechFakeSocket.CLOSED; }
+}
+
+function azureSpeechSettings(overrides = {}) {
+  return {
+    apiKeys: { azureSpeech: 'speech-secret-key' },
+    transcription: {
+      mode: 'realtime',
+      realtimeProvider: 'azureSpeech',
+      azureSpeechRegion: 'westeurope',
+      azureSpeechPhrases: 'Volyx Lens, Nwachinemere',
+      language: 'en',
+      delay: 'low',
+      ...overrides,
+    },
+  };
+}
+
+test('diagnostic connects to Azure AI Speech with the configured region and speech key', async () => {
+  AzureSpeechFakeSocket.instances = [];
+  const pending = runRealtimeDiagnostic({ settings: azureSpeechSettings(), WebSocketImpl: AzureSpeechFakeSocket });
+  const socket = AzureSpeechFakeSocket.instances[0];
+  assert.equal(
+    socket.url,
+    'wss://westeurope.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1?format=simple&language=en&profanity=masked&X-SampleRate=24000',
+  );
+  assert.equal(socket.options.headers['Ocp-Apim-Subscription-Key'], 'speech-secret-key');
+  socket.open();
+  assert.match(String(socket.sent[0]), /path:speech\.config/);
+  assert.match(String(socket.sent[0]), /Volyx Lens/);
+  const result = await pending;
+  assert.equal(result.ok, true);
+  assert.equal(result.stage, 'session');
+  assert.equal(result.code, 'session_accepted');
+  assert.equal(JSON.stringify(result).includes('speech-secret-key'), false);
+});
+
+test('live diagnostic forwards the Azure AI Speech region and phrases to the manager', async () => {
+  FakeLiveManager.instances = [];
+  const diagnostic = new LiveRealtimeDiagnostic({ settings: azureSpeechSettings(), ManagerImpl: FakeLiveManager });
+  const started = await diagnostic.start();
+  assert.equal(started.ok, true);
+  const manager = FakeLiveManager.instances[0];
+  assert.equal(manager.options.provider, 'azureSpeech');
+  assert.equal(manager.options.region, 'westeurope');
+  assert.deepEqual(manager.options.phrases, ['Volyx Lens', 'Nwachinemere']);
+  assert.equal(diagnostic.endpointHost, 'westeurope.stt.speech.microsoft.com');
+});
+
 class FakeLiveManager {
   static instances = [];
   constructor(options) { this.options = options; this.buffers = []; FakeLiveManager.instances.push(this); }

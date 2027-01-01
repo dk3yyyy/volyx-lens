@@ -16,9 +16,12 @@ function buildRealtimeConnection({ provider = 'openai', endpoint, apiKey, model 
     };
   }
   if (provider !== 'openai') throw new Error(`Unsupported realtime provider: ${provider}`);
+  // A model-based URL opens a conversation session and rejects the
+  // transcription session.update; the transcription intent is selected in the
+  // URL and the model in the session payload.
   return {
-    url: `${OPENAI_REALTIME_URL}?model=${encodeURIComponent(model)}`,
-    headers: { Authorization: `Bearer ${apiKey}`, 'OpenAI-Beta': 'realtime=v1' },
+    url: `${OPENAI_REALTIME_URL}?intent=transcription`,
+    headers: { Authorization: `Bearer ${apiKey}` },
   };
 }
 
