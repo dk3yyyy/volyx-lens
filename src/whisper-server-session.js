@@ -157,6 +157,8 @@ class WhisperServerSession {
     const child = this.spawnImpl(this.executable, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     if (token !== this.startToken) {
       // stop() ran while the child was being created; do not adopt it.
+      // Absorb a pending spawn error so it cannot become an uncaught exception.
+      if (child && typeof child.once === 'function') child.once('error', () => {});
       try { child.kill('SIGKILL'); } catch { /* already gone */ }
       throw cancelled();
     }

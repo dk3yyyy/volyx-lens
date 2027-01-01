@@ -160,13 +160,18 @@ function cancelOfflineTranscriptions() {
 
 /** Lazily start (or reuse) the persistent whisper server and transcribe one WAV. */
 async function transcribeViaServer(wav, { config, language, prompt, sessionFactory }) {
+  const generation = cancellationGeneration;
   if (!whisperSession || !whisperSession.running) {
     if (whisperSession) await whisperSession.stop().catch(() => {});
+    // A cancel that landed while the old session was stopping must not go on
+    // to construct and start a fresh server.
+    if (generation !== cancellationGeneration) {
+      throw offlineError('Offline transcription was cancelled.', 'offline_cancelled');
+    }
     const session = sessionFactory
       ? sessionFactory(config)
       : new WhisperServerSession({ executable: config.executable, modelPath: config.model });
     whisperSession = session;
-    const generation = cancellationGeneration;
     try {
       await session.start();
     } catch (error) {
