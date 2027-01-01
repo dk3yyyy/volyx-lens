@@ -3199,6 +3199,7 @@ function cancelActiveFeature(reason = 'user', { notify = reason === 'user', inva
 }
 
 let shutdownPromise = null;
+let shutdownSettled = false;
 let relaunchRequested = false;
 
 async function shutdownAll() {
@@ -3240,6 +3241,9 @@ async function shutdownAll() {
     globalShortcut.unregisterAll();
     send('capture:state', { active: false });
   })();
+  // A quit that arrives while teardown is in flight waits for this settlement;
+  // before-quit only lets the next quit through once cleanup has finished.
+  shutdownPromise.finally(() => { shutdownSettled = true; }).catch(() => {});
   return shutdownPromise;
 }
 
@@ -5090,9 +5094,15 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', (event) => {
+  if (shutdownSettled) return; // cleanup already finished; let the quit through
   relaunchRequested = false; // any quit supersedes a pending relaunch (incl. window-all-closed / native menu)
-  if (shutdownPromise) return; // cleanup already ran (or is in progress)
   event.preventDefault();
+  if (shutdownPromise) {
+    // A second quit during cleanup must not overtake the awaited teardown.
+    // Wait for the same promise; its completion re-requests the quit.
+    shutdownPromise.finally(() => app.quit());
+    return;
+  }
   shutdownAll().finally(() => app.quit());
 });
 app.on('will-quit', () => {

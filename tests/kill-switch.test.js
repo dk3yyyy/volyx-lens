@@ -22,6 +22,8 @@ test('preload exposes only a narrow quit IPC action', () => {
 
 test('main process kill switch stops capture before quitting', () => {
   assert.match(main, /function stopAllAndQuit/);
+  assert.match(main, /if \(shutdownSettled\) return; \/\/ cleanup already finished/);
+  assert.match(main, /shutdownPromise\.finally\(\(\) => app\.quit\(\)\)/, 'an in-flight quit waits for the same teardown');
   assert.match(main, /app\.on\('before-quit', \(event\) => \{[\s\S]*?shutdownAll\(\)\.finally\(\s*\(\) => app\.quit\(\)\)/);
   assert.match(main, /onTrusted\('app:quit',[^)]*stopAllAndQuit/);
 });
