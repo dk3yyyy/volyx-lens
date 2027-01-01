@@ -6,10 +6,7 @@ const assert = require('node:assert/strict');
 const { classifyRealtimeError } = require('../src/realtime-errors');
 
 const classifyForDeepgram = (message) =>
-  classifyRealtimeError({ message }, 'mic', {
-    providerLabel: 'Deepgram transcription',
-    includeRateLimit: true,
-  });
+  classifyRealtimeError({ message }, 'mic', { providerLabel: 'Deepgram transcription' });
 
 test('rate limits win over the generic token match', () => {
   // Deepgram 429 payloads name the throttled credential, so "token" alone must
