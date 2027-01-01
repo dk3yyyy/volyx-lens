@@ -101,3 +101,12 @@ test('parseNotes handles a colon placed outside the closing emphasis', () => {
   assert.deepStrictEqual(n.keyPoints, ['launch Friday']);
   assert.deepStrictEqual(n.actionItems, ['send release notes']);
 });
+
+test('a bare Summary heading keeps the summary lines', () => {
+  const notes = parseNotes('**Summary**\nShip Friday.\n**Key Points**\n- launch Friday');
+  assert.equal(notes.summary, 'Ship Friday.');
+  assert.deepEqual(notes.keyPoints, ['launch Friday']);
+  const heading = parseNotes('### Summary\nShip Monday.\n### Decisions\n- ship');
+  assert.equal(heading.summary, 'Ship Monday.');
+  assert.deepEqual(heading.decisions, ['ship']);
+});

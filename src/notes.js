@@ -7,7 +7,7 @@
 
 
 const HEADERS = [
-  ['summary', /^meeting summary\s*:?\s*$/i],
+  ['summary', /^(?:meeting\s+)?summary\s*:?\s*$/i],
   ['keyPoints', /^key points\s*:?\s*$/i],
   ['decisions', /^decisions\s*:?\s*$/i],
   ['actionItems', /^action items\s*:?\s*$/i],
