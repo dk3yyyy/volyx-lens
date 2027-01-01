@@ -1,4 +1,4 @@
-const { validateRemap, normalizeAccelerator } = require('./shortcut-validator');
+const { validateRemap, normalizeAccelerator, canonicalAcceleratorFor } = require('./shortcut-validator');
 
 const MAC_MODIFIER_LABELS = Object.freeze({
   CommandOrControl: '⌘', Command: '⌘', Cmd: '⌘', Meta: '⌘', Control: '⌃', Alt: '⌥', Option: '⌥', Shift: '⇧', Super: '⌘',
@@ -87,6 +87,21 @@ function createShortcutRegistry({ globalShortcut, platform, definitions, onRegis
     const previousOverride = overrides.get(id);
     const wasRegistered = attempts.get(entry.id) === true;
     if (newAccelerator === null) {
+      // Restoring the default must not steal a key another shortcut now uses:
+      // an override may have taken this default after it was freed. Refuse the
+      // restore instead of silently clobbering the other binding.
+      const target = canonicalAcceleratorFor(entry.accelerator, platform);
+      const owner = entries.find((other) => other.id !== id
+        && canonicalAcceleratorFor(currentAccelerator(other), platform) === target);
+      if (owner) {
+        return {
+          ok: false,
+          error: `That shortcut is already in use by ${owner.feature}.`,
+          accelerator: entry.accelerator,
+          conflicts: [{ accelerator: target, ids: [owner.id, id], kind: 'duplicate' }],
+          registered: isRegistered(entry),
+        };
+      }
       // Release the accelerator that was actually bound. Forgetting to
       // unregister it left a ghost global hotkey after "restore default".
       if (wasRegistered) {

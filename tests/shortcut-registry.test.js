@@ -155,3 +155,20 @@ test('currentDefinitions reports the active bindings for remap validation', () =
   assert.equal(current.find((entry) => entry.id === 'capture').accelerator, 'Control+Shift+Z');
   assert.equal(current.find((entry) => entry.id === 'assist').accelerator, 'CommandOrControl+Return');
 });
+
+test('restoring a default is refused when another override now owns that key', () => {
+  const registered = new Set();
+  const adapter = {
+    register(accelerator) { registered.add(accelerator); return true; },
+    isRegistered(accelerator) { return registered.has(accelerator); },
+  };
+  const registry = createShortcutRegistry({ globalShortcut: adapter, platform: 'darwin', definitions: definitions() });
+  registry.register();
+  assert.equal(registry.remap('assist', 'CommandOrControl+K').ok, true);
+  assert.equal(registry.remap('solve', 'CommandOrControl+Return').ok, true, 'the freed default can be reassigned');
+
+  const restore = registry.remap('assist', null);
+  assert.equal(restore.ok, false);
+  assert.match(restore.error, /already in use by Solve screen/);
+  assert.deepEqual(registry.getOverrides(), { assist: 'CommandOrControl+K', solve: 'CommandOrControl+Return' });
+});
