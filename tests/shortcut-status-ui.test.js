@@ -47,7 +47,9 @@ test('closing Settings cancels an armed rebind, including one waiting on validat
   const handler = renderer.slice(renderer.indexOf('async function handleRebindKeydown'));
   assert.match(handler, /const id = rebindingId;/, 'the handler pins the shortcut it is rebinding');
   assert.match(handler, /const generation = rebindGeneration;/, 'and the rebind generation');
-  assert.equal((handler.match(/if \(stale\(\)\) return;/g) || []).length, 2, 'both awaited results are discarded when the rebind was cancelled');
+  assert.equal((handler.match(/if \(stale\(\)\) return;/g) || []).length, 2, 'a stale validation or failed save is discarded');
+  assert.match(handler, /renderShortcutStatus\(setResult\.status\);\s*if \(!stale\(\)\) cancelRebind\(\);/, 'a completed save refreshes the status even if the row was dismissed');
+  assert.ok(handler.indexOf('renderShortcutStatus(setResult.status)') < handler.lastIndexOf('if (stale()) return;'), 'the status refresh runs before the stale guard');
   assert.match(handler, /shortcutsValidate\(id, raw\)/);
   assert.match(handler, /shortcutsSet\(id, raw\)/);
 });

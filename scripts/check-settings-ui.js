@@ -83,6 +83,26 @@ ipcMain.handle('shortcuts:get', () => [
   { id: 'task-context', feature: 'Add screen', displayAccelerator: '⌘⇧C', registered: true },
   { id: 'quit', feature: 'Stop all and quit', displayAccelerator: '⌘⇧X', registered: true }
 ]);
+// A save that is still in flight when the user closes Settings or arms another
+// row is deferred here so the test controls when its result arrives.
+let deferredShortcutSet = null;
+function shortcutStatusAfterSave() {
+  return [
+    { id: 'assist', feature: 'Assist', displayAccelerator: '⌘K', registered: false, message: 'Could not register this shortcut.', fallback: 'Use the Assist button.' },
+    { id: 'solve', feature: 'Solve screen', displayAccelerator: '⌘H', registered: true },
+    { id: 'task-context', feature: 'Add screen', displayAccelerator: '⌘⇧C', registered: true },
+    { id: 'quit', feature: 'Stop all and quit', displayAccelerator: '⌘⇧X', registered: true },
+  ];
+}
+ipcMain.handle('shortcuts:validate', () => ({ ok: true }));
+ipcMain.handle('shortcuts:set', (_event, payload) => {
+  if (deferredShortcutSet) {
+    return new Promise((resolve) => {
+      deferredShortcutSet.resolve = () => resolve({ ok: true, status: shortcutStatusAfterSave() });
+    });
+  }
+  return { ok: true, status: shortcutStatusAfterSave() };
+});
 ipcMain.on('mouse:ignore', () => {});
 const modalReports = [];
 ipcMain.on('ui:modal-state', (_event, open) => { modalReports.push(open === true); });
@@ -330,6 +350,61 @@ app.whenReady().then(async () => {
   assert.equal(afterArmedClose.prevented, false, 'closing Settings releases the rebind keydown listener');
   await win.webContents.executeJavaScript("document.querySelector('#more-btn').click()");
   await waitFor(win, "!document.querySelector('#settings-scrim').classList.contains('hidden')", 'Settings to reopen after the arming test');
+
+  // A save that finishes after Settings closed still refreshes the status it
+  // returned: the row text and Retry button must follow the applied change.
+  await win.webContents.executeJavaScript("document.querySelector('[data-settings-section=\"shortcuts\"]').click()");
+  await waitFor(win, "document.querySelector('[data-settings-page=\"shortcuts\"]').classList.contains('on')", 'the shortcuts page before the deferred save');
+  deferredShortcutSet = {};
+  await win.webContents.executeJavaScript("document.querySelector('.shortcut-rebind[data-shortcut-rebind=\"assist\"]').click()");
+  await waitFor(win, "!document.querySelector('#shortcut-rebind-hint').classList.contains('hidden')", 'the armed rebind before the deferred save');
+  await win.webContents.executeJavaScript("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true }))");
+  await waitForHost(() => typeof deferredShortcutSet.resolve === 'function', 'the deferred shortcuts:set call');
+  await win.webContents.executeJavaScript("document.querySelector('#s-close').click()");
+  await waitFor(win, "document.querySelector('#settings-scrim').classList.contains('hidden')", 'Settings closed with the save pending');
+  deferredShortcutSet.resolve();
+  deferredShortcutSet = null;
+  await waitFor(win, "document.querySelector('#shortcuts-retry').disabled === false", 'Retry enabled after a save that landed after close');
+  const statusAfterClose = await win.webContents.executeJavaScript(`(() => {
+    const row = document.querySelector('.shortcut-status-row[data-shortcut="assist"]');
+    return {
+      retryText: document.querySelector('#shortcuts-retry').textContent,
+      rowText: row ? row.querySelector('span').textContent : null,
+      hintHidden: document.querySelector('#shortcut-rebind-hint').classList.contains('hidden'),
+    };
+  })()`);
+  assert.match(statusAfterClose.retryText, /Retry unavailable \(1\)/, 'the stale save updated the Retry button');
+  assert.doesNotMatch(statusAfterClose.rowText, /Registered globally/, 'the stale save updated the row text');
+  assert.equal(statusAfterClose.hintHidden, true, 'the stale save did not reopen the rebind hint');
+
+  // The same result must not disarm a different row that was armed while the
+  // save was in flight.
+  await win.webContents.executeJavaScript("document.querySelector('#more-btn').click()");
+  await waitFor(win, "!document.querySelector('#settings-scrim').classList.contains('hidden')", 'Settings reopened for the switched-row save');
+  await win.webContents.executeJavaScript("document.querySelector('[data-settings-section=\"shortcuts\"]').click()");
+  await waitFor(win, "document.querySelector('[data-settings-page=\"shortcuts\"]').classList.contains('on')", 'the shortcuts page for the switched-row save');
+  deferredShortcutSet = {};
+  await win.webContents.executeJavaScript("document.querySelector('.shortcut-rebind[data-shortcut-rebind=\"assist\"]').click()");
+  await win.webContents.executeJavaScript("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', ctrlKey: true, bubbles: true, cancelable: true }))");
+  await waitForHost(() => typeof deferredShortcutSet.resolve === 'function', 'the deferred shortcuts:set call before switching rows');
+  await win.webContents.executeJavaScript("document.querySelector('.shortcut-rebind[data-shortcut-rebind=\"solve\"]').click()");
+  await waitFor(win, "document.querySelector('.shortcut-status-row[data-shortcut=\"solve\"]').classList.contains('shortcut-rebind-active') && !document.querySelector('#shortcut-rebind-hint').classList.contains('hidden')", 'the second row armed');
+  deferredShortcutSet.resolve();
+  deferredShortcutSet = null;
+  await waitFor(win, "document.querySelector('#shortcuts-retry').disabled === false", 'Retry enabled after the switched-row save');
+  const statusAfterSwitch = await win.webContents.executeJavaScript(`(() => {
+    let row = document.querySelector('.shortcut-status-row[data-shortcut="solve"]');
+    return {
+      solveActive: row ? row.classList.contains('shortcut-rebind-active') : false,
+      hintHidden: document.querySelector('#shortcut-rebind-hint').classList.contains('hidden'),
+      retryText: document.querySelector('#shortcuts-retry').textContent,
+    };
+  })()`);
+  assert.equal(statusAfterSwitch.solveActive, true, 'the other armed row keeps its rebind marker');
+  assert.equal(statusAfterSwitch.hintHidden, false, 'the other armed row keeps the rebind hint');
+  assert.match(statusAfterSwitch.retryText, /Retry unavailable \(1\)/, 'the stale save still refreshed Retry while another row was armed');
+  await win.webContents.executeJavaScript("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
+  await waitFor(win, "document.querySelector('#shortcut-rebind-hint').classList.contains('hidden')", 'the armed rebind cancelled after the scenario');
 
   // Every section switch must move aria-current with it and keep the button wired to
   // the page it shows: a class-only "on" state told a screen reader nothing (VR-32).
