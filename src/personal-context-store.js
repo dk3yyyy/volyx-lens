@@ -48,6 +48,13 @@ function createPersonalContextStore({ userDataPath, safeStorage }) {
   function save() {
     load();
     if (locked) throw new Error('Personal context is locked by the operating system. Unlock secure storage and restart Volyx Lens before changing documents.');
+    if (persistedRecord && persistedRecord.mode === 'safeStorage' && !vault.isSecure()) {
+      // Never replace a sealed record with an empty memory-only one: when the
+      // keyring disappears mid-session the documents are still recoverable once
+      // it returns, but overwriting now would destroy them permanently.
+      locked = true;
+      throw new Error('Personal context is locked by the operating system. Unlock secure storage and restart Volyx Lens before changing documents.');
+    }
     const values = {};
     for (const kind of KINDS) {
       if (documents[kind]) values[kind] = JSON.stringify(documents[kind]);
