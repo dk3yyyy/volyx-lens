@@ -1383,7 +1383,11 @@
 
   
 $('#meeting-notes-generate').addEventListener('click', async () => {
-    if (!meetingDetail) return;
+    if (!meetingDetail || meetingNotesGenerating) return;
+    // Hold the id: the pane can be closed or switched to another meeting while
+    // the provider is working, and the slow path must not touch the new one.
+    const requestedId = meetingDetail.id;
+    const stillOpen = () => !!meetingDetail && meetingDetail.id === requestedId;
     const button = $('#meeting-notes-generate');
     const memoryButton = $('#meeting-memory-save');
     const original = button.textContent;
@@ -1396,7 +1400,8 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     try {
       let confirmed = false;
       for (;;) {
-        const result = await volyxLens.historyRecap(meetingDetail.id, confirmed);
+        const result = await volyxLens.historyRecap(requestedId, confirmed);
+        if (!stillOpen()) break;
         if (result && result.ok) {
           meetingNotesText = result.text || '';
           meetingDetail = { ...meetingDetail, notes: result.notes };
@@ -1420,7 +1425,19 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
         break;
       }
     } catch (error) { showStatus(error && error.message ? error.message : 'Meeting notes could not be generated.'); }
-    finally { meetingNotesGenerating = false; button.disabled = false; button.textContent = original; memoryButton.disabled = !hasMeetingNotes(meetingDetail && meetingDetail.notes); }
+    finally {
+      meetingNotesGenerating = false;
+      // The shared buttons belong to whichever meeting is open now. Derive
+      // their state instead of forcing them enabled: a response that lands
+      // after a switch must not re-enable Generate while cleanup or a live
+      // answer owns the provider.
+      const notesNow = $('#meeting-notes-generate');
+      if (notesNow) notesNow.disabled = busy || meetingCleanRunning || meetingNotesGenerating;
+      if (stillOpen()) {
+        if (notesNow) notesNow.textContent = original;
+        memoryButton.disabled = !hasMeetingNotes(meetingDetail && meetingDetail.notes);
+      }
+    }
   });
 
   $('#meeting-memory-save').addEventListener('click', async () => {

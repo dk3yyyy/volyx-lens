@@ -175,5 +175,6 @@ test('the pane disables its model actions while a live answer runs', () => {
   assert.match(renderer, /let meetingNotesGenerating = false;/);
   assert.match(renderer, /button\.disabled = value \|\| meetingCleanRunning \|\| meetingNotesGenerating;/);
   assert.match(renderer, /meetingNotesGenerating = true;/);
-  assert.match(renderer, /finally \{ meetingNotesGenerating = false;/);
+  assert.match(renderer, /finally \{\s*meetingNotesGenerating = false;/);
+  assert.match(renderer, /notesNow\.disabled = busy \|\| meetingCleanRunning \|\| meetingNotesGenerating;/);
 });

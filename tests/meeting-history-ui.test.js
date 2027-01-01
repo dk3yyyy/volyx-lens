@@ -70,7 +70,7 @@ test('renderer confirms every destructive history action before deleting', () =>
 });
 
 test('notes generation confirms long recaps and streams recap tokens into the panel', () => {
-  assert.match(renderer, /volyxLens\.historyRecap\(meetingDetail\.id, confirmed\)/);
+  assert.match(renderer, /volyxLens\.historyRecap\(requestedId, confirmed\)/);
   assert.match(renderer, /requires_confirmation/);
   assert.match(renderer, /may incur a small provider charge\. Continue\?/);
   assert.match(renderer, /confirmed = true;\n\s*continue;/);
@@ -78,6 +78,21 @@ test('notes generation confirms long recaps and streams recap tokens into the pa
   assert.match(renderer, /meetingNotesText \+= text/);
   assert.match(renderer, /volyxLens\.on\('history:changed'/);
   assert.match(renderer, /event\.deleted && meetingDetail && event\.id === meetingDetail\.id/);
+});
+
+test('a recap that resolves after switching meetings does not touch the open one', () => {
+  const start = renderer.indexOf("$('#meeting-notes-generate').addEventListener('click'");
+  assert.ok(start > 0, 'the notes handler exists');
+  const body = renderer.slice(start, start + 4000);
+  assert.match(body, /const requestedId = meetingDetail\.id;/);
+  assert.match(body, /const stillOpen = \(\) => !!meetingDetail && meetingDetail\.id === requestedId;/);
+  assert.match(body, /const result = await volyxLens\.historyRecap\(requestedId, confirmed\);\n\s*if \(!stillOpen\(\)\) break;/);
+  assert.doesNotMatch(body, /historyRecap\(meetingDetail\.id/);
+  // The shared buttons are re-derived from current state, not forced enabled
+  // by a response that belongs to a meeting no longer on screen.
+  assert.doesNotMatch(body, /finally \{ meetingNotesGenerating = false; button\.disabled = false;/);
+  assert.match(body, /notesNow\.disabled = busy \|\| meetingCleanRunning \|\| meetingNotesGenerating;/);
+  assert.match(body, /if \(stillOpen\(\)\) \{\n\s*if \(notesNow\) notesNow\.textContent = original;/);
 });
 
 test('history list surfaces a text preview for search without shipping full turns', () => {
