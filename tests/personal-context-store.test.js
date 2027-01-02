@@ -103,3 +103,71 @@ test('a keyring drop mid-session refuses the change without mutating the visible
   assert.equal(summary.documents.jobDescription.present, false, 'the rejected document is not reported as present');
   assert.equal(summary.documents.resume.name, 'resume.txt', 'the earlier document is still what the summary shows');
 });
+
+test('a failed save leaves personal-context documents unchanged in memory', () => {
+  const directory = temporaryDirectory();
+  const store = createPersonalContextStore({ userDataPath: directory, safeStorage: secureStorage() });
+  store.importDocument('resume', { name: 'resume.txt', text: 'Private employment history' });
+  const originalRename = fs.renameSync;
+  fs.renameSync = () => { throw new Error('simulated disk failure'); };
+  try {
+    assert.throws(() => store.setEnabled('resume', false), /simulated disk failure/);
+    assert.equal(store.getSummary().documents.resume.enabled, true);
+    assert.equal(store.getEnabledDocuments().length, 1);
+    assert.throws(() => store.removeDocument('resume'), /simulated disk failure/);
+    assert.equal(store.getSummary().documents.resume.present, true);
+    assert.equal(store.getEnabledDocuments().length, 1);
+    assert.throws(() => store.importDocument('jobDescription', { name: 'jd.txt', text: 'New role text' }), /simulated disk failure/);
+    assert.equal(store.getSummary().documents.jobDescription.present, false);
+  } finally {
+    fs.renameSync = originalRename;
+  }
+  store.setEnabled('resume', false);
+  assert.equal(store.getSummary().documents.resume.enabled, false);
+});
+
+test('an unreadable personal-context file is never overwritten', () => {
+  const directory = temporaryDirectory();
+  const file = path.join(directory, 'personal-context.json');
+  const original = '{ not valid json';
+  fs.writeFileSync(file, original, { mode: 0o600 });
+  const store = createPersonalContextStore({ userDataPath: directory, safeStorage: secureStorage() });
+  assert.equal(store.getSummary().documents.resume.present, false);
+  assert.match(store.getSummary().warning, /could not be read/i);
+  assert.throws(() => store.importDocument('resume', { name: 'resume.txt', text: 'Private history' }), /could not be read/i);
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+});
+
+test('a legacy plaintext personal-context record is rewritten safely on load', () => {
+  const directory = temporaryDirectory();
+  const file = path.join(directory, 'personal-context.json');
+  fs.writeFileSync(file, JSON.stringify({
+    version: 1,
+    mode: 'plaintext-fallback',
+    values: { resume: JSON.stringify({ kind: 'resume', name: 'resume.txt', text: 'Private employment history', enabled: true }) },
+  }), { mode: 0o600 });
+  const store = createPersonalContextStore({ userDataPath: directory, safeStorage: secureStorage() });
+  const summary = store.getSummary();
+  assert.equal(summary.documents.resume.present, true);
+  const persisted = fs.readFileSync(file, 'utf8');
+  assert.doesNotMatch(persisted, /Private employment history|plaintext-fallback/);
+  assert.equal(JSON.parse(persisted).mode, 'safeStorage');
+  const reopened = createPersonalContextStore({ userDataPath: directory, safeStorage: secureStorage() });
+  assert.equal(reopened.getEnabledDocuments()[0].text, 'Private employment history');
+});
+
+test('a legacy plaintext record is scrubbed even when secure storage is unavailable', () => {
+  const directory = temporaryDirectory();
+  const file = path.join(directory, 'personal-context.json');
+  fs.writeFileSync(file, JSON.stringify({
+    version: 1,
+    mode: 'plaintext-fallback',
+    values: { resume: JSON.stringify({ kind: 'resume', name: 'resume.txt', text: 'Private employment history', enabled: true }) },
+  }), { mode: 0o600 });
+  const store = createPersonalContextStore({ userDataPath: directory, safeStorage: secureStorage(false) });
+  const summary = store.getSummary();
+  assert.equal(summary.documents.resume.present, true, 'the document remains usable for this session');
+  const persisted = fs.readFileSync(file, 'utf8');
+  assert.doesNotMatch(persisted, /Private employment history|plaintext-fallback/);
+  assert.equal(JSON.parse(persisted).mode, 'memory-only');
+});

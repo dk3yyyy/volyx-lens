@@ -24,6 +24,7 @@ function createPersonalContextStore({ userDataPath, safeStorage }) {
   const file = path.join(userDataPath, 'personal-context.json');
   const vault = createCredentialVault(safeStorage);
   let loaded = false;
+  let loadError = null;
   let documents = {};
   let persistedRecord = null;
   let locked = false;
@@ -31,8 +32,25 @@ function createPersonalContextStore({ userDataPath, safeStorage }) {
   function load() {
     if (loaded) return documents;
     loaded = true;
-    try { persistedRecord = JSON.parse(fs.readFileSync(file, 'utf8')); }
-    catch { persistedRecord = null; }
+    let raw;
+    try {
+      raw = fs.readFileSync(file, 'utf8');
+    } catch (error) {
+      if (!error || error.code !== 'ENOENT') loadError = error || new Error('Personal context could not be read.');
+      return documents;
+    }
+    try {
+      persistedRecord = JSON.parse(raw);
+    } catch (error) {
+      loadError = error || new Error('Personal context could not be read.');
+      persistedRecord = null;
+      return documents;
+    }
+    if (!persistedRecord || typeof persistedRecord !== 'object' || Array.isArray(persistedRecord)) {
+      loadError = new Error('Personal context file is not a valid record.');
+      persistedRecord = null;
+      return documents;
+    }
     const openedRecord = vault.openWithStatus(persistedRecord);
     locked = !!(persistedRecord && persistedRecord.mode === 'safeStorage'
       && (!vault.isSecure() || openedRecord.failedNames.length));
@@ -42,11 +60,18 @@ function createPersonalContextStore({ userDataPath, safeStorage }) {
       try { documents[kind] = normalizeDocument(kind, JSON.parse(opened[kind])); }
       catch { documents[kind] = null; }
     }
+    // Older builds could leave a plaintext-fallback record on disk. Read it into
+    // memory, then immediately rewrite it through save(): sealed when secure
+    // storage works, memory-only when it does not, never plaintext again.
+    if (persistedRecord.mode === 'plaintext-fallback') {
+      try { save(); } catch { /* loaded documents remain usable for this session */ }
+    }
     return documents;
   }
 
   function save() {
     load();
+    if (loadError) throw new Error('Personal context could not be read from disk. Fix or remove the saved file before changing documents.');
     if (locked) throw new Error('Personal context is locked by the operating system. Unlock secure storage and restart Volyx Lens before changing documents.');
     if (persistedRecord && persistedRecord.mode === 'safeStorage' && !vault.isSecure()) {
       // Never replace a sealed record with an empty memory-only one: when the
@@ -75,6 +100,7 @@ function createPersonalContextStore({ userDataPath, safeStorage }) {
   // that save() then refuses because the keyring vanished mid-session.
   function ensureWritable() {
     load();
+    if (loadError) throw new Error('Personal context could not be read from disk. Fix or remove the saved file before changing documents.');
     if (locked) throw new Error('Personal context is locked by the operating system.');
     if (persistedRecord && persistedRecord.mode === 'safeStorage' && !vault.isSecure()) {
       locked = true;
@@ -86,6 +112,9 @@ function createPersonalContextStore({ userDataPath, safeStorage }) {
     load();
     const securityStatus = vault.getSecurityStatus();
     const persistedValues = persistedRecord && persistedRecord.values && typeof persistedRecord.values === 'object' ? persistedRecord.values : {};
+    const warning = loadError
+      ? 'The saved personal context could not be read, so it will not be overwritten.'
+      : securityStatus.warning;
     return {
       documents: Object.fromEntries(KINDS.map((kind) => {
         const document = documents[kind];
@@ -102,31 +131,43 @@ function createPersonalContextStore({ userDataPath, safeStorage }) {
       })),
       secure: vault.isSecure() && !locked,
       backend: locked ? 'locked-safeStorage' : vault.backend(),
-      warning: securityStatus.warning,
+      warning,
       locked,
     };
+  }
+
+  // Persist first, then publish the changed documents to memory: a failed write
+  // must not leave the session showing a change that never reached disk.
+  function commit(nextDocuments) {
+    const previous = documents;
+    documents = nextDocuments;
+    try {
+      save();
+    } catch (error) {
+      documents = previous;
+      throw error;
+    }
   }
 
   return {
     importDocument(kind, document) {
       ensureWritable();
-      documents[kind] = normalizeDocument(kind, document);
-      save();
+      commit({ ...documents, [kind]: normalizeDocument(kind, document) });
       return summary();
     },
     removeDocument(kind) {
       if (!KINDS.includes(kind)) throw new Error('Unsupported personal-context document type.');
       ensureWritable();
-      delete documents[kind];
-      save();
+      const nextDocuments = { ...documents };
+      delete nextDocuments[kind];
+      commit(nextDocuments);
       return summary();
     },
     setEnabled(kind, enabled) {
       if (!KINDS.includes(kind)) throw new Error('Unsupported personal-context document type.');
       ensureWritable();
       if (!documents[kind]) throw new Error('Import the document before enabling it.');
-      documents[kind].enabled = !!enabled;
-      save();
+      commit({ ...documents, [kind]: { ...documents[kind], enabled: !!enabled } });
       return summary();
     },
     getEnabledDocuments() {
