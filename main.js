@@ -11,7 +11,7 @@ const identityMigration = migrateLegacyUserData({ legacyUserData: legacyUserData
 if (identityMigration.migrated.length) console.log(`[identity] migrated ${identityMigration.migrated.length} legacy data file${identityMigration.migrated.length === 1 ? '' : 's'}`);
 else if (identityMigration.reason && identityMigration.reason !== 'legacy_missing') console.log(`[identity] legacy migration skipped: ${identityMigration.reason}`);
 const skippedMigrationFiles = (identityMigration.skipped || []).filter((entry) => entry.reason !== 'destination_exists' && entry.reason !== 'source_missing');
-if (skippedMigrationFiles.length) console.log(`[identity] skipped ${skippedMigrationFiles.length} legacy file${skippedMigrationFiles.length === 1 ? '' : 's'}: ${skippedMigrationFiles.map((entry) => entry.reason).join(', ')}`);
+if (skippedMigrationFiles.length) console.log(`[identity] skipped ${skippedMigrationFiles.length} legacy file${skippedMigrationFiles.length === 1 ? '' : 's'}: ${skippedMigrationFiles.map((entry) => `${entry.file}: ${entry.reason}`).join(', ')}`);
 const store = require('./src/store');
 const { normalizeAccentTheme } = require('./src/appearance-themes');
 const { captureScreenshot, MAX_LONG_EDGE_PX, REQUEST_JPEG_QUALITY } = require('./src/screen');

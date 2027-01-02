@@ -186,3 +186,11 @@ test('legacy migration reports why it cannot run', () => {
   assert.equal(notDirectory.reason, 'current_not_directory');
   assert.equal(migrateLegacyUserData({ legacyUserData: '', currentUserData }).reason, 'missing_path');
 });
+
+test('main process logs which legacy file was skipped and why', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  assert.ok(
+    main.includes('skippedMigrationFiles.map((entry) => `${entry.file}: ${entry.reason}`)'),
+    'the skip log names the skipped file beside its reason',
+  );
+});
