@@ -50,16 +50,65 @@ public func validateInput(_ data: Data) -> VisionOCRError? {
     return nil
 }
 
-/// Sorts observations by vertical position (top to bottom), then by horizontal position (left to right).
-/// This mirrors the sorting logic in the original script.
-public func sortObservations<T>(_ observations: [T], getBoundingBox: (T) -> (midY: Double, minX: Double)) -> [T] {
-    return observations.sorted { left, right in
-        let leftBox = getBoundingBox(left)
-        let rightBox = getBoundingBox(right)
-        let verticalDifference = abs(leftBox.midY - rightBox.midY)
-        if verticalDifference > 0.012 { return leftBox.midY > rightBox.midY }
-        return leftBox.minX < rightBox.minX
+/// Mirrors the row tolerance in native/macos-vision-ocr.swift.
+public let visionOCRRowTolerance = 0.012
+
+/// Discrete row bucket for a Vision midY coordinate.
+public func visionOCRRow(for midY: Double) -> Int {
+    guard midY.isFinite else { return 0 }
+    let bucket = (midY / visionOCRRowTolerance).rounded()
+    return Int(max(-1_000_000, min(1_000_000, bucket)))
+}
+
+/// Normalizes non-finite coordinates so comparison stays a total order.
+public func sortableVisionCoordinate(_ value: Double) -> Double {
+    value.isFinite ? value : 0
+}
+
+public struct VisionOCRLineKey: Equatable {
+    public let row: Int
+    public let minX: Double
+    public let minY: Double
+    public let text: String
+
+    public init(row: Int, minX: Double, minY: Double, text: String) {
+        self.row = row
+        self.minX = minX
+        self.minY = minY
+        self.text = text
     }
+}
+
+/// Lexicographic total order: row top-to-bottom, column left-to-right, higher
+/// minY, then text. Mirrors `ocrLinePrecedes` in native/macos-vision-ocr.swift.
+public func visionOCRLinePrecedes(_ left: VisionOCRLineKey, _ right: VisionOCRLineKey) -> Bool {
+    if left.row != right.row { return left.row > right.row }
+    if left.minX != right.minX { return left.minX < right.minX }
+    if left.minY != right.minY { return left.minY > right.minY }
+    return left.text < right.text
+}
+
+/// Sorts observations by row bucket (top to bottom), then left to right, with a
+/// deterministic tiebreak. Mirrors the sorting logic in the original script.
+public func sortObservations<T>(
+    _ observations: [T],
+    getKey: (T) -> (midY: Double, minX: Double, minY: Double, text: String)
+) -> [T] {
+    return observations
+        .map { item -> (item: T, key: VisionOCRLineKey) in
+            let raw = getKey(item)
+            return (
+                item,
+                VisionOCRLineKey(
+                    row: visionOCRRow(for: raw.midY),
+                    minX: sortableVisionCoordinate(raw.minX),
+                    minY: sortableVisionCoordinate(raw.minY),
+                    text: raw.text
+                )
+            )
+        }
+        .sorted { visionOCRLinePrecedes($0.key, $1.key) }
+        .map(\.item)
 }
 
 /// Joins observation strings and truncates to maxOutputCharacters.

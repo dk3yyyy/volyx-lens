@@ -79,3 +79,14 @@ test('an unknown build architecture fails loudly instead of falling back to the 
   assert.throws(() => targetArchFor({ arch: 4 }), /Unsupported build architecture/);
   assert.throws(() => targetArchFor({ arch: 'ppc64' }), /Unsupported build architecture/);
 });
+
+test('vision OCR orders lines by strict row buckets instead of a non-transitive comparator', () => {
+  const swift = fs.readFileSync(path.join(root, 'native', 'macos-vision-ocr.swift'), 'utf8');
+  assert.match(swift, /rowTolerance/);
+  assert.match(swift, /private func ocrRow\(for midY: CGFloat\) -> Int/);
+  assert.match(swift, /private func ocrLinePrecedes\(_ left: OCRLine, _ right: OCRLine\) -> Bool/);
+  assert.match(swift, /\.sorted\(by: ocrLinePrecedes\)/);
+  assert.match(swift, /if left\.row != right\.row \{ return left\.row > right\.row \}/);
+  assert.match(swift, /return left\.text < right\.text/);
+  assert.doesNotMatch(swift, /verticalDifference/, 'pairwise tolerance comparator must not return');
+});
