@@ -341,9 +341,17 @@ function createWorkspaceIndex({
     const root = canonicalPath(rootPath);
     if (!fs.statSync(root).isDirectory()) throw new Error('The selected workspace is not a folder.');
     const rootName = path.basename(root).toLowerCase();
-    const homeDirectory = path.resolve(os.homedir());
-    if (root === homeDirectory || root === path.parse(root).root) {
-      throw new Error('Choose a specific project folder, not your home folder or filesystem root.');
+    let homeDirectory;
+    try {
+      homeDirectory = canonicalPath(os.homedir());
+    } catch {
+      homeDirectory = path.resolve(os.homedir());
+    }
+    // Reject the home folder itself and every parent of it: choosing /Users or
+    // /home would otherwise index every profile, including this one. A project
+    // folder *inside* home remains allowed.
+    if (isWithinRoot(root, homeDirectory) || root === path.parse(root).root) {
+      throw new Error('Choose a specific project folder, not your home folder, its parent, or the filesystem root.');
     }
     if (PRIVATE_DIRECTORIES.has(rootName)
         || hasPrivateAncestor(root)

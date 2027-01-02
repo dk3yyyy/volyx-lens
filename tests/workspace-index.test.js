@@ -647,6 +647,38 @@ test('workspace indexing refuses home/private roots and skips the app user-data 
   }
 });
 
+test('workspace indexing refuses a parent of the home directory', async () => {
+  const directory = temporaryDirectory();
+  const index = createIndex(directory);
+  try {
+    const home = os.homedir();
+    const parent = path.dirname(home);
+    if (parent === home || parent === path.parse(parent).root) return; // already rejected as the filesystem root
+    assert.throws(() => index.add(parent), /home|parent|broad/i);
+  } finally {
+    index.close();
+  }
+});
+
+test('workspace indexing refuses a symlinked home directory', { skip: process.platform === 'win32' }, async () => {
+  const directory = temporaryDirectory();
+  const realHome = path.join(directory, 'real-home');
+  const linkedHome = path.join(directory, 'linked-home');
+  fs.mkdirSync(realHome);
+  fs.symlinkSync(realHome, linkedHome, 'dir');
+  const savedHome = process.env.HOME;
+  process.env.HOME = linkedHome;
+  const index = createIndex(directory);
+  try {
+    assert.throws(() => index.add(linkedHome), /home|parent|broad/i,
+      'a symlinked $HOME must not bypass the home-folder guard');
+  } finally {
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    index.close();
+  }
+});
+
 test('workspace file reads request at most one byte beyond the configured limit', async () => {
   const requested = [];
   const handle = {
