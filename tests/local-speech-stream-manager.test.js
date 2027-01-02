@@ -262,12 +262,15 @@ test('stop settles within its deadline when stream startup is wedged', async () 
 
   // The startup is still alive after Stop returned. When it eventually loads,
   // it must cancel the stream it opened instead of leaving it running.
+  const cancelsBeforeRelease = worker.calls
+    .filter(([kind, channel]) => kind === 'cancel' && channel === 'you').length;
   releaseStart();
   await assert.rejects(startup, { code: 'speech_stream_start_cancelled' });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(
-    worker.calls.some(([kind, channel]) => kind === 'cancel' && channel === 'you'),
-    true,
+  const cancelsAfterRelease = worker.calls
+    .filter(([kind, channel]) => kind === 'cancel' && channel === 'you').length;
+  assert.ok(
+    cancelsAfterRelease > cancelsBeforeRelease,
     'a startup that completes after stop cancels the stream it opened',
   );
   assert.equal(worker.calls.some(([kind]) => kind === 'finish'), false);
