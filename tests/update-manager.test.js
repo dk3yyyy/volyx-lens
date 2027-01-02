@@ -342,3 +342,42 @@ test('a download failure does not claim a check just happened', async () => {
   assert.equal(manager.getState().lastCheckedAt, completedAt, 'only a check, not a download, moves the timestamp');
 });
 
+test('a check during or after a download cannot clobber the downloaded state', async () => {
+  const { manager, updater } = fixture();
+  const checking = manager.check();
+  updater.emit('update-available', { version: '0.3.0' });
+  await checking;
+  let finishDownload;
+  updater.downloadUpdate = () => new Promise((resolve) => { finishDownload = resolve; });
+  const downloading = manager.download();
+  updater.emit('download-progress', { percent: 40 });
+
+  // A scheduled/manual check arrives while the download is still running.
+  let checkSettled = false;
+  const duringDownload = manager.check().then((value) => { checkSettled = true; return value; });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(checkSettled, false, 'the check waits for the active download');
+  assert.equal(manager.getState().status, 'downloading');
+
+  // Stale check events must not overwrite the in-progress download state.
+  updater.emit('update-available', { version: '0.4.0' });
+  assert.equal(manager.getState().status, 'downloading');
+  updater.emit('update-not-available');
+  assert.equal(manager.getState().status, 'downloading');
+
+  finishDownload(['/tmp/update.zip']);
+  await downloading;
+  const checked = await duringDownload;
+  assert.equal(checked.status, 'downloaded');
+  assert.equal(manager.getState().status, 'downloaded');
+  assert.equal(manager.getState().availableVersion, '0.3.0');
+
+  // After the download completes, a further check must keep the ready state.
+  const afterDownload = await manager.check();
+  assert.equal(afterDownload.status, 'downloaded');
+  updater.emit('update-available', { version: '0.4.0' });
+  assert.equal(manager.getState().status, 'downloaded');
+  assert.equal(manager.getState().availableVersion, '0.3.0');
+  await manager.install();
+  assert.equal(updater.installed, true);
+});
