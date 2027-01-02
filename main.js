@@ -1129,7 +1129,7 @@ function recordTranscript({ channel, text, ts = Date.now() }, generation = sessi
     if (question && detectedQuestionsByTurn.get(turn.id) !== question) {
       detectedQuestionsByTurn.set(turn.id, question);
       send('question:detected', { turnId: turn.id, text: question, ts: timestamp });
-      maybeAutoAnswer(question, timestamp);
+      maybeAutoAnswer(question, timestamp, turn.text);
     }
   }
   if (store.getSettings().transcription && store.getSettings().transcription.meetingDetection === true && !updated) {
@@ -1195,13 +1195,15 @@ function restoreSuppressedYou(idOrIndex) {
 // the question is confidently a question, no dialog is open, and the cooldown
 // / dedupe policy permits it. Partials never reach this path — only finalized
 // Them turns are recorded.
-function maybeAutoAnswer(question, ts) {
+function maybeAutoAnswer(question, ts, sourceText = question) {
   const settings = store.getSettings();
   if (settings.autoAnswer !== true || settings.questionDetection === false) return;
   if (uiModalOpen) return;
   const minConfidence = typeof settings.autoAnswerConfidence === 'number' && settings.autoAnswerConfidence >= 0 && settings.autoAnswerConfidence <= 1
     ? settings.autoAnswerConfidence : AUTO_ANSWER_CONFIDENCE_MIN;
-  if (estimateQuestionConfidence(question) < minConfidence) return;
+  // The bubble text is shortened for display; confidence must come from the
+  // full turn so a request phrase in the removed middle still counts.
+  if (estimateQuestionConfidence(sourceText) < minConfidence) return;
   const cooldownMs = Number(settings.autoAnswerCooldownSec) > 0 ? Number(settings.autoAnswerCooldownSec) * 1000 : AUTO_ANSWER_COOLDOWN_MS;
   const decision = autoAnswerPolicy.evaluate({ question, now: ts, busy: state.busy, capturing: state.capturing, cooldownMs });
   if (!decision.shouldAnswer) return;

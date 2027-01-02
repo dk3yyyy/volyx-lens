@@ -14,7 +14,10 @@ test('question detection stays local; auto-assist only fires with explicit opt-i
   assert.match(main, /settings\.autoAnswerConfidence/);
   assert.match(main, /settings\.autoAnswerCooldownSec/);
   assert.match(main, /autoAnswerPolicy\.evaluate/);
-  assert.match(main, /estimateQuestionConfidence\(question\)/);
+  assert.match(main, /maybeAutoAnswer\(question, timestamp, turn\.text\)/);
+  assert.match(main, /function maybeAutoAnswer\(question, ts, sourceText = question\)/);
+  assert.match(main, /estimateQuestionConfidence\(sourceText\)/);
+  assert.doesNotMatch(main, /estimateQuestionConfidence\(question\)/, 'confidence must not be scored on the shortened display text');
   assert.doesNotMatch(main, /question:detected[\s\S]{0,300}runFeature\('auto-assist'/);
   assert.match(html, /id="question-suggestion"/);
   assert.match(html, /id="question-answer"/);

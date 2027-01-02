@@ -42,7 +42,7 @@ test('long questions keep their stem and confidence instead of being truncated f
   assert.ok(detected.length <= MAX_QUESTION_CHARS);
   assert.ok(detected.startsWith('What '), 'bubble text keeps the question stem');
   assert.ok(detected.endsWith('?'), 'bubble text keeps the closing question mark');
-  assert.ok(estimateQuestionConfidence(detected) >= 0.85, 'auto-answer confidence survives display truncation');
+  assert.ok(estimateQuestionConfidence(detected) >= 0.85, 'display text still scores like the full candidate when the stem is at the front');
 });
 
 test('confidence is computed on the full candidate before display truncation', () => {
@@ -56,4 +56,19 @@ test('confidence is computed on the full candidate before display truncation', (
   assert.ok(detected.startsWith('What '));
   assert.ok(detected.endsWith('?'));
   assert.ok(estimateQuestionConfidence(detected) >= 0.85);
+});
+
+test('a request phrase in the truncated middle still counts toward auto-answer confidence', () => {
+  // 792 characters, no leading question word, "could you" near the middle and a
+  // closing question mark. Full confidence is 0.65; the 500-char bubble drops
+  // the middle request phrase and re-scores at 0.45, so auto-answer must score
+  // the full turn text rather than the display string.
+  const question = `word ${'word '.repeat(94)}could you ${'detail '.repeat(40)}cover the rollout deadline?`;
+  assert.ok(question.length > 500);
+  const detected = detectQuestion(question);
+  assert.ok(detected.length <= MAX_QUESTION_CHARS);
+  assert.ok(detected.endsWith('?'));
+  assert.ok(!detected.includes('could you'), 'the request phrase lives in the removed middle');
+  assert.ok(estimateQuestionConfidence(question) >= 0.6, 'full candidate score includes the embedded request');
+  assert.ok(estimateQuestionConfidence(detected) < 0.5, 'scoring the display string would suppress auto-answer');
 });
