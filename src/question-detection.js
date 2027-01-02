@@ -9,6 +9,15 @@ function questionCandidate(text) {
   const clean = cleanQuestion(text);
   if (!clean) return null;
   const sentences = clean.split(/(?<=[.!?])\s+/).filter(Boolean);
+  // Scan back from the end so a trailing pleasantry or short follow-up does
+  // not hide the question that came just before it.
+  for (let index = sentences.length - 1; index >= 0; index -= 1) {
+    const sentence = sentences[index].trim();
+    const words = sentence.match(/[\p{L}\p{N}']+/gu) || [];
+    if (words.length >= 3 && (sentence.endsWith('?') || QUESTION_START.test(sentence) || EMBEDDED_QUESTION.test(sentence))) {
+      return sentence;
+    }
+  }
   return (sentences[sentences.length - 1] || clean).trim();
 }
 

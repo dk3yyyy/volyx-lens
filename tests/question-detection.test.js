@@ -15,6 +15,26 @@ test('returns the latest question from a growing grouped speaker turn', () => {
   );
 });
 
+test('detects a question followed by thanks or another pleasantry', () => {
+  assert.equal(detectQuestion('What is the deadline? Thanks.'), 'What is the deadline?');
+  assert.equal(detectQuestion('Can you send the deck? I appreciate it.'), 'Can you send the deck?');
+  assert.equal(
+    detectQuestion('What is the deadline? Thanks. Let me know if you need anything else.'),
+    'What is the deadline?',
+  );
+  assert.ok(estimateQuestionConfidence('What is the deadline? Thanks.') >= 0.85, 'trailing thanks do not lower confidence');
+});
+
+test('picks the most recent question-like sentence when later sentences are statements', () => {
+  assert.equal(
+    detectQuestion('What is the plan? We discussed it yesterday. How do you work across time zones? Thanks.'),
+    'How do you work across time zones?',
+  );
+  assert.equal(detectQuestion('What is the plan? It is fine.'), 'What is the plan?');
+  assert.equal(detectQuestion('What is the deadline? Okay?'), 'What is the deadline?');
+  assert.equal(detectQuestion('The meeting begins at nine. Thanks.'), null);
+});
+
 test('ignores statements and short ambiguous fragments', () => {
   assert.equal(detectQuestion('The meeting begins at nine.'), null);
   assert.equal(detectQuestion('How are'), null);
