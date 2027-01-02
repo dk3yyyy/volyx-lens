@@ -98,6 +98,37 @@ test('a request that outlives the timeout throws, aborts, and clears its timer',
   assert.deepEqual(cleared, ['timer-1']);
 });
 
+test('the timeout also covers a response body that stalls after the headers arrive', async () => {
+  const cleared = [];
+  let timers = 0;
+  let seenSignal = null;
+
+  const checker = createReleaseChecker({
+    timeoutMs: 25,
+    setTimer: (callback) => {
+      timers += 1;
+      const id = `timer-${timers}`;
+      setTimeout(callback, 5);
+      return id;
+    },
+    clearTimer: (id) => {
+      cleared.push(id);
+    },
+    fetchImpl: async (url, options) => {
+      seenSignal = options.signal;
+      return {
+        ok: true,
+        status: 200,
+        json: () => new Promise(() => {}),
+      };
+    },
+  });
+
+  await assert.rejects(checker.latest(), /timed out/i);
+  assert.equal(seenSignal.aborted, true, 'the timeout aborts the request');
+  assert.deepEqual(cleared, ['timer-1']);
+});
+
 test('a network rejection is propagated', async () => {
   const checker = createReleaseChecker({
     fetchImpl: async () => {
