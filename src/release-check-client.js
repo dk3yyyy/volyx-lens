@@ -47,7 +47,6 @@ function createReleaseChecker({
       }, timeout);
     });
 
-    let response;
     try {
       // Promise.resolve().then(...) turns a synchronous fetchImpl throw into a
       // rejection so the timer is always cleared by the finally block.
@@ -61,49 +60,55 @@ function createReleaseChecker({
       }));
       // Racing also guarantees the timeout surfaces even if an injected fetch
       // implementation ignores the abort signal.
-      response = await Promise.race([fetchPromise, timeoutPromise]);
+      const response = await Promise.race([fetchPromise, timeoutPromise]);
+
+      if (!response || typeof response !== 'object') {
+        throw new Error('Release check failed: empty response');
+      }
+
+      const status = Number(response.status);
+      if (status === 404) return null;
+
+      const ok = response.ok === true || (Number.isFinite(status) && status >= 200 && status < 300);
+      if (!ok) {
+        throw new Error(`Release check failed with status ${Number.isFinite(status) ? status : 'unknown'}`);
+      }
+
+      let payload;
+      try {
+        // The timeout covers the response body too: a stalled json() must not
+        // leave update checks pending forever.
+        payload = await Promise.race([
+          Promise.resolve().then(() => response.json()),
+          timeoutPromise,
+        ]);
+      } catch (error) {
+        if (controller.signal.aborted) throw error;
+        // Do not echo the body: a JSON parse error can quote response contents.
+        throw new Error('Release check failed: response was not valid JSON');
+      }
+
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        throw new Error('Release check failed: response was not a JSON object');
+      }
+      if (typeof payload.tag_name !== 'string') {
+        throw new Error('Release check failed: release tag_name is missing');
+      }
+
+      const version = parseReleaseVersion(payload.tag_name);
+      if (!version) return null;
+
+      // Defense in depth, matching releaseUpdateFrom: never surface a non-GitHub
+      // URL that could later reach shell.openExternal.
+      const htmlUrl = typeof payload.html_url === 'string' &&
+        payload.html_url.startsWith('https://github.com/')
+        ? payload.html_url
+        : null;
+
+      return { version, url: htmlUrl };
     } finally {
       clearTimer(timer);
     }
-
-    if (!response || typeof response !== 'object') {
-      throw new Error('Release check failed: empty response');
-    }
-
-    const status = Number(response.status);
-    if (status === 404) return null;
-
-    const ok = response.ok === true || (Number.isFinite(status) && status >= 200 && status < 300);
-    if (!ok) {
-      throw new Error(`Release check failed with status ${Number.isFinite(status) ? status : 'unknown'}`);
-    }
-
-    let payload;
-    try {
-      payload = await response.json();
-    } catch {
-      // Do not echo the body: a JSON parse error can quote response contents.
-      throw new Error('Release check failed: response was not valid JSON');
-    }
-
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-      throw new Error('Release check failed: response was not a JSON object');
-    }
-    if (typeof payload.tag_name !== 'string') {
-      throw new Error('Release check failed: release tag_name is missing');
-    }
-
-    const version = parseReleaseVersion(payload.tag_name);
-    if (!version) return null;
-
-    // Defense in depth, matching releaseUpdateFrom: never surface a non-GitHub
-    // URL that could later reach shell.openExternal.
-    const htmlUrl = typeof payload.html_url === 'string' &&
-      payload.html_url.startsWith('https://github.com/')
-      ? payload.html_url
-      : null;
-
-    return { version, url: htmlUrl };
   }
 
   return { latest };
