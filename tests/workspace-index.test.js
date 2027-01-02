@@ -647,6 +647,155 @@ test('workspace indexing refuses home/private roots and skips the app user-data 
   }
 });
 
+test('workspace indexing refuses a parent of the home directory', async () => {
+  const directory = temporaryDirectory();
+  const index = createIndex(directory);
+  try {
+    const home = os.homedir();
+    const parent = path.dirname(home);
+    if (parent === home || parent === path.parse(parent).root) return; // already rejected as the filesystem root
+    assert.throws(() => index.add(parent), /home|parent|broad/i);
+  } finally {
+    index.close();
+  }
+});
+
+test('workspace indexing refuses a symlinked home directory', { skip: process.platform === 'win32' }, async () => {
+  const directory = temporaryDirectory();
+  const realHome = path.join(directory, 'real-home');
+  const linkedHome = path.join(directory, 'linked-home');
+  fs.mkdirSync(realHome);
+  fs.symlinkSync(realHome, linkedHome, 'dir');
+  const savedHome = process.env.HOME;
+  process.env.HOME = linkedHome;
+  const index = createIndex(directory);
+  try {
+    assert.throws(() => index.add(linkedHome), /home|parent|broad/i,
+      'a symlinked $HOME must not bypass the home-folder guard');
+  } finally {
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    index.close();
+  }
+});
+
+test('saved workspace rows for home or its parent are purged when the index opens', async () => {
+  const directory = temporaryDirectory();
+  const project = path.join(directory, 'project');
+  fs.mkdirSync(project);
+  write(project, 'README.md', 'keptworkspacemarker\n');
+  const databasePath = path.join(directory, 'user-data', 'workspace-index.sqlite');
+  const first = createWorkspaceIndex({ databasePath });
+  const kept = first.add(project);
+  await first.refresh(kept.id);
+  first.setEnabled(kept.id, true);
+  first.close();
+
+  const { DatabaseSync } = require('node:sqlite');
+  const raw = new DatabaseSync(databasePath);
+  const home = os.homedir();
+  const parent = path.dirname(home);
+  const seeded = [['legacy-home', home, 'legacyhomemarker']];
+  if (parent !== home && parent !== path.parse(parent).root) {
+    seeded.push(['legacy-parent', parent, 'legacyparentmarker']);
+  }
+  let fileId = 1000;
+  for (const [id, rootPath, marker] of seeded) {
+    raw.prepare('INSERT INTO workspaces (id, root_path, name, enabled, indexed_at, index_complete) VALUES (?, ?, ?, 1, ?, 1)')
+      .run(id, rootPath, id, Date.now());
+    raw.prepare('INSERT INTO workspace_files (id, workspace_id, relative_path, modified_at, size) VALUES (?, ?, ?, ?, ?)')
+      .run(fileId, id, 'legacy.md', Date.now(), 64);
+    raw.prepare('INSERT INTO workspace_content (rowid, content) VALUES (?, ?)').run(fileId, marker);
+    fileId += 1;
+  }
+  raw.close();
+
+  const reopened = createWorkspaceIndex({ databasePath });
+  try {
+    for (const [id, , marker] of seeded) {
+      const stored = reopened.list().find((entry) => entry.id === id);
+      assert.equal(stored.enabled, false, `${id} is disabled`);
+      assert.equal(stored.indexComplete, false);
+      assert.equal(stored.indexedAt, null);
+      assert.equal(stored.fileCount, 0, `${id} files are cleared`);
+      assert.deepEqual(reopened.search(marker), [], `${id} content is no longer searchable`);
+      await assert.rejects(() => reopened.refresh(id), /home folder|specific project folder|filesystem root|no longer available/i);
+      assert.throws(() => reopened.setEnabled(id, true), /home folder|specific project folder|filesystem root|no longer available/i);
+      assert.deepEqual(reopened.search(marker), [], `${id} stays cleared after refused operations`);
+    }
+    assert.equal(reopened.search('keptworkspacemarker').length, 1, 'an allowed workspace keeps its index');
+  } finally {
+    reopened.close();
+  }
+});
+
+test('saved rows for a symlinked HOME are purged when the index opens', { skip: process.platform === 'win32' }, () => {
+  const directory = temporaryDirectory();
+  const realHome = path.join(directory, 'real-home');
+  const linkedHome = path.join(directory, 'linked-home');
+  fs.mkdirSync(realHome);
+  fs.symlinkSync(realHome, linkedHome, 'dir');
+  const savedHome = process.env.HOME;
+  process.env.HOME = linkedHome;
+  const databasePath = path.join(directory, 'user-data', 'workspace-index.sqlite');
+  const first = createWorkspaceIndex({ databasePath });
+  first.close();
+
+  const { DatabaseSync } = require('node:sqlite');
+  const raw = new DatabaseSync(databasePath);
+  let fileId = 2000;
+  for (const [id, rootPath] of [['saved-linked-home', linkedHome], ['saved-real-home', realHome]]) {
+    raw.prepare('INSERT INTO workspaces (id, root_path, name, enabled, indexed_at, index_complete) VALUES (?, ?, ?, 1, ?, 1)')
+      .run(id, rootPath, id, Date.now());
+    raw.prepare('INSERT INTO workspace_files (id, workspace_id, relative_path, modified_at, size) VALUES (?, ?, ?, ?, ?)')
+      .run(fileId, id, 'notes.md', Date.now(), 32);
+    raw.prepare('INSERT INTO workspace_content (rowid, content) VALUES (?, ?)').run(fileId, 'symlinkedhomemarker');
+    fileId += 1;
+  }
+  raw.close();
+
+  let reopened;
+  try {
+    reopened = createWorkspaceIndex({ databasePath });
+    assert.deepEqual(reopened.search('symlinkedhomemarker'), []);
+    for (const id of ['saved-linked-home', 'saved-real-home']) {
+      const stored = reopened.list().find((entry) => entry.id === id);
+      assert.equal(stored.enabled, false);
+      assert.equal(stored.fileCount, 0);
+      assert.equal(stored.indexComplete, false);
+    }
+  } finally {
+    if (reopened) reopened.close();
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+  }
+});
+
+test('refresh revalidates a saved broad root inserted without a restart and clears its content', async () => {
+  const directory = temporaryDirectory();
+  const databasePath = path.join(directory, 'user-data', 'workspace-index.sqlite');
+  const index = createWorkspaceIndex({ databasePath });
+  const { DatabaseSync } = require('node:sqlite');
+  const raw = new DatabaseSync(databasePath);
+  raw.prepare('INSERT INTO workspaces (id, root_path, name, enabled, indexed_at, index_complete) VALUES (?, ?, ?, 1, ?, 1)')
+    .run('legacy-refresh', os.homedir(), 'Legacy home', Date.now());
+  raw.prepare('INSERT INTO workspace_files (id, workspace_id, relative_path, modified_at, size) VALUES (?, ?, ?, ?, ?)')
+    .run(3000, 'legacy-refresh', 'legacy.md', Date.now(), 64);
+  raw.prepare('INSERT INTO workspace_content (rowid, content) VALUES (?, ?)').run(3000, 'legacyrefreshmarker');
+  raw.close();
+  try {
+    await assert.rejects(() => index.refresh('legacy-refresh'), /home folder|specific project folder|filesystem root|no longer available/i);
+    assert.deepEqual(index.search('legacyrefreshmarker'), []);
+    const stored = index.list().find((entry) => entry.id === 'legacy-refresh');
+    assert.equal(stored.enabled, false);
+    assert.equal(stored.indexComplete, false);
+    assert.equal(stored.indexedAt, null);
+    assert.equal(stored.fileCount, 0);
+  } finally {
+    index.close();
+  }
+});
+
 test('workspace file reads request at most one byte beyond the configured limit', async () => {
   const requested = [];
   const handle = {

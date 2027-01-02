@@ -315,6 +315,59 @@ function createWorkspaceIndex({
     }
   }
 
+  // Shared policy for new folders, saved rows, refreshes, and re-enabling.
+  // Returns a user-facing reason or null when the canonical root is allowed.
+  function rootRejection(root) {
+    let homeDirectory;
+    try {
+      homeDirectory = canonicalPath(os.homedir());
+    } catch {
+      homeDirectory = path.resolve(os.homedir());
+    }
+    // Reject the home folder itself and every parent of it: choosing /Users or
+    // /home would otherwise index every profile, including this one. A project
+    // folder *inside* home remains allowed.
+    if (isWithinRoot(root, homeDirectory) || root === path.parse(root).root) {
+      return 'Choose a specific project folder, not your home folder, its parent, or the filesystem root.';
+    }
+    const rootName = path.basename(root).toLowerCase();
+    if (PRIVATE_DIRECTORIES.has(rootName)
+        || hasPrivateAncestor(root)
+        || protectedRoots.some((protectedRoot) => isWithinRoot(protectedRoot, root))) {
+      return 'This folder contains private application or credential data and cannot be indexed.';
+    }
+    return null;
+  }
+
+  function assertIndexableRoot(root) {
+    const rejection = rootRejection(root);
+    if (rejection) throw new Error(rejection);
+    return root;
+  }
+
+  function clearWorkspaceContent(workspaceId) {
+    withTransaction(() => {
+      database.prepare('DELETE FROM workspace_content WHERE rowid IN (SELECT id FROM workspace_files WHERE workspace_id = ?)').run(workspaceId);
+      database.prepare('DELETE FROM workspace_files WHERE workspace_id = ?').run(workspaceId);
+      database.prepare('UPDATE workspaces SET enabled = 0, indexed_at = NULL, index_complete = 0 WHERE id = ?').run(workspaceId);
+    });
+  }
+
+  // Legacy indexes may contain rows saved before the home/private guard existed.
+  // Content for a root that is no longer indexable must not stay searchable.
+  for (const stored of database.prepare('SELECT id, root_path FROM workspaces').all()) {
+    let rejected = false;
+    try {
+      const canonical = canonicalPath(stored.root_path);
+      rejected = normalizePathForCompare(canonical) !== normalizePathForCompare(stored.root_path)
+        || !fs.statSync(canonical).isDirectory()
+        || Boolean(rootRejection(canonical));
+    } catch {
+      rejected = true;
+    }
+    if (rejected) clearWorkspaceContent(stored.id);
+  }
+
   async function reconcileMissingRows(workspaceId, root) {
     const rows = database.prepare('SELECT id, relative_path, size FROM workspace_files WHERE workspace_id = ?').all(workspaceId);
     let freed = 0;
@@ -340,16 +393,7 @@ function createWorkspaceIndex({
     if (typeof rootPath !== 'string' || !rootPath.trim()) throw new Error('Select a workspace folder first.');
     const root = canonicalPath(rootPath);
     if (!fs.statSync(root).isDirectory()) throw new Error('The selected workspace is not a folder.');
-    const rootName = path.basename(root).toLowerCase();
-    const homeDirectory = path.resolve(os.homedir());
-    if (root === homeDirectory || root === path.parse(root).root) {
-      throw new Error('Choose a specific project folder, not your home folder or filesystem root.');
-    }
-    if (PRIVATE_DIRECTORIES.has(rootName)
-        || hasPrivateAncestor(root)
-        || protectedRoots.some((protectedRoot) => isWithinRoot(protectedRoot, root))) {
-      throw new Error('This folder contains private application or credential data and cannot be indexed.');
-    }
+    assertIndexableRoot(root);
     const existing = database.prepare('SELECT id FROM workspaces WHERE root_path = ?').get(root);
     if (existing) return list().find((workspace) => workspace.id === existing.id);
     if (list().length >= MAX_WORKSPACES) throw new Error(`Volyx Lens supports up to ${MAX_WORKSPACES} indexed folders.`);
@@ -369,7 +413,21 @@ function createWorkspaceIndex({
 
   function setEnabled(id, enabled) {
     if (typeof enabled !== 'boolean') throw new TypeError('Workspace enabled state must be a boolean.');
-    getWorkspace(id);
+    const workspace = getWorkspace(id);
+    if (enabled) {
+      let root = null;
+      try { root = canonicalPath(workspace.root_path); } catch {}
+      try {
+        if (!root || normalizePathForCompare(root) !== normalizePathForCompare(workspace.root_path)
+            || !fs.statSync(root).isDirectory()) {
+          throw new Error('The selected workspace folder is no longer available.');
+        }
+        assertIndexableRoot(root);
+      } catch (error) {
+        clearWorkspaceContent(workspace.id);
+        throw error;
+      }
+    }
     database.prepare('UPDATE workspaces SET enabled = ? WHERE id = ?').run(enabled ? 1 : 0, String(id));
     return list().find((workspace) => workspace.id === String(id));
   }
@@ -413,15 +471,27 @@ function createWorkspaceIndex({
     // Resolve with the same async API used for every file below; on Windows the
     // sync and async realpath calls can disagree on 8.3 versus long names, and a
     // mismatch here made the walk reject its own root.
-    const root = await fs.promises.realpath(workspace.root_path);
-    if (!fs.statSync(root).isDirectory()) throw new Error('The selected workspace folder is no longer available.');
-    if (root !== workspace.root_path) {
-      // A different path is a retarget, not a spelling fix: refuse it so refresh
-      // can never follow a renamed folder into somewhere add() would reject.
-      if (normalizePathForCompare(root) !== normalizePathForCompare(workspace.root_path)) {
+    let root;
+    try {
+      root = await fs.promises.realpath(workspace.root_path);
+      if (!fs.statSync(root).isDirectory()) throw new Error('The selected workspace folder is no longer available.');
+      if (root !== workspace.root_path) {
+        // A different path is a retarget, not a spelling fix: refuse it so refresh
+        // can never follow a renamed folder into somewhere add() would reject.
+        if (normalizePathForCompare(root) !== normalizePathForCompare(workspace.root_path)) {
+          throw new Error('The selected workspace folder is no longer available.');
+        }
+        database.prepare('UPDATE workspaces SET root_path = ? WHERE id = ?').run(root, workspace.id);
+      }
+      // Re-check the saved root on every refresh: a legacy row, a renamed
+      // folder, or a symlink could otherwise index a home/private tree.
+      assertIndexableRoot(root);
+    } catch (error) {
+      clearWorkspaceContent(workspace.id);
+      if (error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
         throw new Error('The selected workspace folder is no longer available.');
       }
-      database.prepare('UPDATE workspaces SET root_path = ? WHERE id = ?').run(root, workspace.id);
+      throw error;
     }
 
     const seen = new Set();
