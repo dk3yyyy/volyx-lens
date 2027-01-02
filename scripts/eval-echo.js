@@ -158,9 +158,21 @@ function checkEchoReport(report, modeName = DEFAULT_MODE_NAME) {
   return { failedRooms, missingMode: null };
 }
 
+function missingDefaultMode(modes, modeName = DEFAULT_MODE_NAME) {
+  return modes.some((entry) => entry && entry.name === modeName) ? null : modeName;
+}
+
 function main() {
   const json = process.argv.includes('--json');
   const check = process.argv.includes('--check');
+  if (check) {
+    const missing = missingDefaultMode(MODES);
+    if (missing) {
+      process.stderr.write(`eval-echo: --check requires the "${missing}" mode; EVAL_MODES did not include it.\n`);
+      process.exitCode = 1;
+      return;
+    }
+  }
   const remote = scaleTo(speech(DURATION_S, 11, 3.7), 0.1);
   const local = speech(DURATION_S, 29, 4.3);
   const noiseRandom = makeRandom(97);
@@ -215,6 +227,6 @@ function main() {
   }
 }
 
-module.exports = { DEFAULT_MODE_NAME, checkEchoReport };
+module.exports = { DEFAULT_MODE_NAME, checkEchoReport, missingDefaultMode };
 
 if (require.main === module) main();
