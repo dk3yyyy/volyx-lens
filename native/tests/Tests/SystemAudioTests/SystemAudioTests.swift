@@ -426,6 +426,43 @@ final class SystemAudioTests: XCTestCase {
         XCTAssertEqual(SystemAudioEventCode.internalError.rawValue, "internal_error")
     }
 
+    // MARK: - Stop Reason and Latch Tests
+
+    func testStopReason_RequestedEmitsStoppedAndExitsZero() {
+        let reason = SystemAudioStopReason.requested
+        XCTAssertTrue(reason.emitsStoppedEvent)
+        XCTAssertEqual(reason.exitCode, 0)
+    }
+
+    func testStopReason_FatalStreamErrorsSkipStoppedAndExitNonzero() {
+        for code in [SystemAudioEventCode.streamStopped, .audioFormatFailed] {
+            let reason = SystemAudioStopReason.fatal(code)
+            XCTAssertFalse(reason.emitsStoppedEvent)
+            XCTAssertNotEqual(reason.exitCode, 0)
+            XCTAssertEqual(reason, .fatal(code))
+        }
+    }
+
+    func testStopLatch_FirstSignalWins() async {
+        let latch = SystemAudioStopLatch()
+        latch.signal(.fatal(.streamStopped))
+        latch.signal(.requested)
+        let reason = await latch.wait()
+        XCTAssertEqual(reason, .fatal(.streamStopped))
+        XCTAssertFalse(reason.emitsStoppedEvent)
+        XCTAssertNotEqual(reason.exitCode, 0)
+    }
+
+    func testStopLatch_WaiterReceivesRequestedStop() async {
+        let latch = SystemAudioStopLatch()
+        let waiter = Task { await latch.wait() }
+        latch.signal(.requested)
+        let reason = await waiter.value
+        XCTAssertEqual(reason, .requested)
+        XCTAssertTrue(reason.emitsStoppedEvent)
+        XCTAssertEqual(reason.exitCode, 0)
+    }
+
     // MARK: - JSON Serialization Tests
 
     func testSerializeToJSON_ValidPayload_ReturnsData() {

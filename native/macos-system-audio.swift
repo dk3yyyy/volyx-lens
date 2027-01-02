@@ -8,27 +8,60 @@ private let frameSamples = 480
 private let frameBytes = frameSamples * MemoryLayout<Int16>.size
 private let maxQueuedFrames = 100
 
+private enum EventCode: String, Equatable {
+    case unsupportedOS = "unsupported_os"
+    case permissionDenied = "permission_denied"
+    case noDisplay = "no_display"
+    case streamStartFailed = "stream_start_failed"
+    case streamStopped = "stream_stopped"
+    case audioFormatFailed = "audio_format_failed"
+    case stdoutFailed = "stdout_failed"
+    case internalError = "internal_error"
+}
+
+// Why the capture loop woke up. Only an explicit stop (stdin command/EOF) is a
+// normal stop: it emits `stopped` with reason `requested` and exits 0. Stream
+// failures have already emitted a fatal `error` event and must exit nonzero
+// without a contradictory `stopped` event.
+private enum StopReason: Equatable {
+    case requested
+    case fatal(EventCode)
+
+    var emitsStoppedEvent: Bool {
+        self == .requested
+    }
+
+    var exitCode: Int32 {
+        switch self {
+        case .requested: return 0
+        case .fatal: return 2
+        }
+    }
+}
+
 // All mutable state is protected by `lock`, so sharing this latch across
 // DispatchQueue's @Sendable closures is safe.
 private final class StopLatch: @unchecked Sendable {
     private let lock = NSLock()
-    private var signaled = false
-    private var continuation: CheckedContinuation<Void, Never>?
+    private var reason: StopReason?
+    private var continuation: CheckedContinuation<StopReason, Never>?
 
-    func signal() {
+    // First reason wins: a fatal stream error and a concurrent stdin stop cannot
+    // race into a normal exit once the failure was recorded.
+    func signal(_ reason: StopReason) {
         lock.lock()
-        if signaled { lock.unlock(); return }
-        signaled = true
+        if self.reason != nil { lock.unlock(); return }
+        self.reason = reason
         let pending = continuation
         continuation = nil
         lock.unlock()
-        pending?.resume()
+        pending?.resume(returning: reason)
     }
 
-    func wait() async {
+    func wait() async -> StopReason {
         await withCheckedContinuation { pending in
             lock.lock()
-            if signaled { lock.unlock(); pending.resume(); return }
+            if let reason { lock.unlock(); pending.resume(returning: reason); return }
             continuation = pending
             lock.unlock()
         }
@@ -59,17 +92,6 @@ private final class StopCommandReader: @unchecked Sendable {
         }
         return false
     }
-}
-
-private enum EventCode: String {
-    case unsupportedOS = "unsupported_os"
-    case permissionDenied = "permission_denied"
-    case noDisplay = "no_display"
-    case streamStartFailed = "stream_start_failed"
-    case streamStopped = "stream_stopped"
-    case audioFormatFailed = "audio_format_failed"
-    case stdoutFailed = "stdout_failed"
-    case internalError = "internal_error"
 }
 
 private final class FrameWriter {
@@ -232,7 +254,7 @@ private final class CaptureController {
             configuration.channelCount = 1
             configuration.minimumFrameInterval = CMTime(value: 1, timescale: 1)
             let stopLatch = stopped
-            let captureOutput = CaptureOutput(writer: writer) { _ in stopLatch.signal() }
+            let captureOutput = CaptureOutput(writer: writer) { code in stopLatch.signal(.fatal(code)) }
             let captureStream = SCStream(filter: filter, configuration: configuration, delegate: captureOutput)
             try captureStream.addStreamOutput(captureOutput, type: .audio, sampleHandlerQueue: audioQueue)
             output = captureOutput
@@ -251,21 +273,25 @@ private final class CaptureController {
                     let data = handle.availableData
                     if data.isEmpty {
                         DispatchQueue.global().async {
-                            stopLatch.signal()
+                            stopLatch.signal(.requested)
                         }
                         return
                     }
                     if stopCommand.ingest(data) {
-                        stopLatch.signal()
+                        stopLatch.signal(.requested)
                     }
                 }
             }
-            await stopped.wait()
+            let reason = await stopped.wait()
             stopping = true
             try? await captureStream.stopCapture()
-            writer.event(["event": "stopped", "reason": "requested"])
+            if reason.emitsStoppedEvent {
+                writer.event(["event": "stopped", "reason": "requested"])
+            } else {
+                FileHandle.standardError.write(Data("system_audio_failure\n".utf8))
+            }
             usleep(100_000)
-            return 0
+            return reason.exitCode
         } catch {
             let nsError = error as NSError
             let code: EventCode = nsError.domain == "com.apple.ScreenCaptureKit.SCStreamErrorDomain" && nsError.code == -3801 ? .permissionDenied : .streamStartFailed
