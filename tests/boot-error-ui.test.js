@@ -161,4 +161,7 @@ test('the renderer boots through the guard and loads it before renderer.js', () 
   assert.match(renderer, /ready: \(\) => volyxLens\.rendererReady\(\),/);
   assert.match(renderer, /if \(startupErrorVisible\) return;/);
   assert.equal((renderer.match(/volyxLens\.rendererReady\(\)/g) || []).length, 1, 'rendererReady has a single call site');
+  const settingsBranch = renderer.indexOf("const settingsScrim = document.getElementById('settings-scrim');", renderer.indexOf('function showStatus(message)'));
+  const pinnedGuard = renderer.indexOf('if (startupErrorVisible) return;', settingsBranch);
+  assert.ok(settingsBranch > 0 && pinnedGuard > settingsBranch, 'Settings keeps receiving its own status messages while a startup error is pinned');
 });

@@ -2892,7 +2892,6 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
   let statusTimer = null;
   let startupErrorVisible = false;
   function showStatus(message) {
-    if (startupErrorVisible) return;
     const settingsScrim = document.getElementById('settings-scrim');
     if (settingsScrim && !settingsScrim.classList.contains('hidden')) {
       const settingsStatus = $('#s-status');
@@ -2900,6 +2899,9 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       settingsStatus.classList.add('show');
       return;
     }
+    // Keep the startup failure pinned in the main panel, but never swallow
+    // Settings' own save/validation errors while the modal covers it.
+    if (startupErrorVisible) return;
     const el = document.getElementById('volyx-lens-status');
     el.textContent = message;
     el.classList.add('show');
