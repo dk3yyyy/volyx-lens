@@ -100,10 +100,13 @@ function createLocalSpeechStreamManager({
   // audio the worker accepted is counted, so a refused append cannot advance
   // the window past audio the worker never received.
   const windowBytes = new Map(activeChannels.map((channel) => [channel, 0]));
-  // The boundary call that has not settled yet, if any. A forced cut must not
-  // pile a second boundary behind an unresolved one: the worker would emit
-  // two finals for the same audio.
-  const pendingBoundaries = new Map(activeChannels.map((channel) => [channel, null]));
+  // Boundary calls that have not settled yet, oldest first. A forced cut must
+  // not pile a second boundary behind an unresolved one: the worker would emit
+  // two finals for the same audio. VAD stops still end distinct windows and
+  // may queue behind a slow acknowledgment, so keep every in-flight request:
+  // clearing the window (or a later boundary settling first) must never forget
+  // an earlier boundary that is still outstanding.
+  const pendingBoundaries = new Map(activeChannels.map((channel) => [channel, []]));
   const startedChannels = new Set();
   const maxBacklogBytes = Math.max(1, Math.floor((Number(maxBacklogSeconds) || DEFAULT_MAX_BACKLOG_SECONDS) * BYTES_PER_SECOND));
   const maxWindowBytes = Number.isFinite(Number(maxWindowMs)) && Number(maxWindowMs) > 0
@@ -183,7 +186,10 @@ function createLocalSpeechStreamManager({
 
   function clearWindow(channel) {
     windowBytes.set(channel, 0);
-    pendingBoundaries.set(channel, null);
+  }
+
+  function hasPendingBoundary(channel) {
+    return (pendingBoundaries.get(channel) || []).length > 0;
   }
 
   function requestBoundary(channel) {
@@ -197,9 +203,12 @@ function createLocalSpeechStreamManager({
     const pending = Promise.resolve(worker.streamBoundary(channel))
       .catch(reportFailure)
       .finally(() => {
-        if (pendingBoundaries.get(channel) === pending) pendingBoundaries.set(channel, null);
+        const list = pendingBoundaries.get(channel);
+        if (!list) return;
+        const index = list.indexOf(pending);
+        if (index >= 0) list.splice(index, 1);
       });
-    pendingBoundaries.set(channel, pending);
+    pendingBoundaries.get(channel).push(pending);
   }
 
   function rememberRecovery(channel, pcm) {
@@ -347,7 +356,7 @@ function createLocalSpeechStreamManager({
       // window too; the next window starts with the next accepted sample.
       clearWindow(channel);
       requestBoundary(channel);
-    } else if (maxWindowBytes > 0 && windowed >= maxWindowBytes && !pendingBoundaries.get(channel)) {
+    } else if (maxWindowBytes > 0 && windowed >= maxWindowBytes && !hasPendingBoundary(channel)) {
       // Continuous speech never reports a stop. Cut it at the bound instead of
       // letting the worker accumulate one unbounded window until Stop.
       clearWindow(channel);
