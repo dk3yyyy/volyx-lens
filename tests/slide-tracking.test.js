@@ -280,3 +280,14 @@ test('microphone capture does not start or stop slide tracking', () => {
   assert.match(main, /app\.whenReady\(\)\.then\([\s\S]*?startSlideTracking\(\)/);
   assert.match(main, /permission === 'display-capture'[\s\S]*?slideTrackingState\(\)\.enabled/);
 });
+
+test('shutdown stops slide sampling and its queued OCR before async teardown', () => {
+  const main = read('main.js');
+  const shutdown = main.slice(main.indexOf('async function shutdownAll()'), main.indexOf('function stopAllAndQuit()'));
+  const stopAt = shutdown.indexOf('stopSlideTracking();');
+  assert.ok(stopAt > 0, 'shutdownAll stops slide tracking');
+  assert.match(shutdown.slice(stopAt), /clearCaptureTimers|stopSlideTracking/);
+  assert.ok(stopAt < shutdown.indexOf('await systemAudioCapture.stop({ immediate: true })'), 'slides stop before audio/system teardown waits');
+  assert.ok(stopAt < shutdown.indexOf('await stopTranscriptionPipeline({ immediate: true })'));
+  assert.match(shutdown, /localOcr\.cancelAll\(\);/);
+});

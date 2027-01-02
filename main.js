@@ -3216,6 +3216,9 @@ async function shutdownAll() {
     captureStartedAt = null;
     updateScheduler.stop();
     clearCaptureTimers();
+    // Stop slide sampling before async teardown starts: an interval or pending
+    // OCR job otherwise keeps capturing while quit is already in flight.
+    stopSlideTracking();
     cancelLiveRealtimeDiagnostic();
     pendingDisplayCapture = false;
     await systemAudioCapture.stop({ immediate: true });
