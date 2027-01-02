@@ -45,7 +45,7 @@ function createTailHarness() {
     realtimeManager: null,
     manager: null,
     drainingRealtimeManagers: new Set(),
-    retiredRealtimeManagers: new Set(),
+    retiredRealtimeManagers: new WeakSet(),
     transcriptionMode: 'realtime',
     localSpeechStreamManager: null,
     buffers: { you: [], them: [] },
@@ -138,7 +138,7 @@ test('an intentional clear that drops a late final does not mark the transcript'
 
   assert.equal(harness.context.retiredRealtimeManagers.has(manager), false);
   harness.context.transcriptEpoch += 1;
-  harness.context.retiredRealtimeManagers.clear();
+  harness.context.retiredRealtimeManagers = new WeakSet();
   harness.onLateFinal({ channel: 'you', text: 'cleared tail', ts: 789 });
 
   assert.equal(gapEvents(harness.events).length, 0, 'New Session/Clear intentionally discard the old tail');
@@ -153,9 +153,9 @@ test('a retired tail cannot mark a transcript cleared after the retry', async ()
   await harness.context.stopTranscriptionPipeline({ immediate: true, preserveRealtimeTail: true });
 
   // Clear Transcript raises the epoch and resets transcript data, which clears
-  // the set of retired managers (asserted against main.js below).
+  // the set of retired managers by replacing it (asserted against main.js below).
   harness.context.transcriptEpoch += 1;
-  harness.context.retiredRealtimeManagers.clear();
+  harness.context.retiredRealtimeManagers = new WeakSet();
   harness.onLateFinal({ channel: 'you', text: 'from before clear', ts: 999 });
 
   assert.equal(gapEvents(harness.events).length, 0, 'a later clear drops the old tail without a gap row');
@@ -205,9 +205,15 @@ test('a new session rejects a retired manager late final even when the epoch mat
   assert.equal(gapEvents(harness.events).length, 0, 'an old session tail cannot mark the fresh session');
 });
 
-test('transcript reset clears retired realtime managers for the next transcript lifetime', () => {
+test('retired realtime managers are held weakly and replaced on transcript reset', () => {
+  assert.match(
+    main,
+    /let retiredRealtimeManagers = new WeakSet\(\);/,
+    'retired managers must not be strongly retained until transcript reset',
+  );
+  assert.doesNotMatch(main, /retiredRealtimeManagers\.clear\(\)/, 'WeakSet membership is replaced, not cleared');
   const reset = mainFunction('function resetTranscriptData()', 'function recordTranscript(');
-  assert.match(reset, /retiredRealtimeManagers\.clear\(\)/);
+  assert.match(reset, /retiredRealtimeManagers = new WeakSet\(\);/, 'transcript reset drops all old memberships');
 });
 
 test('retry opts into tail preservation and pipeline replacement drains the previous manager', () => {

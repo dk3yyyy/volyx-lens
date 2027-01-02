@@ -468,9 +468,12 @@ let activeCustomVocabulary = '';
 const drainingRealtimeManagers = new Set();
 // Managers retired by a retry whose late final may still mark a gap in the kept
 // transcript. Retries raise transcriptEpoch without clearing the transcript, so
-// this set is tied to the transcript's lifetime and cleared by resetTranscriptData
-// (New Session, Clear Transcript, restore, shutdown), not to a single pipeline run.
-const retiredRealtimeManagers = new Set();
+// membership is tied to the transcript's lifetime. It is weak so stopped
+// managers, channels, vocabulary, and completed sets can be collected once the
+// connection and its callbacks are gone. resetTranscriptData replaces the
+// WeakSet (New Session, Clear Transcript, restore, shutdown), which releases
+// every old membership without iterating or retaining any manager.
+let retiredRealtimeManagers = new WeakSet();
 let transcriptionMode = 'idle';
 let sessionGeneration = 0;
 let transcriptEpoch = 0;
@@ -1029,7 +1032,7 @@ function rememberTranscriptSegment(segment, receivedAt) {
 }
 
 function resetTranscriptData() {
-  retiredRealtimeManagers.clear();
+  retiredRealtimeManagers = new WeakSet();
   transcript.length = 0;
   recentTranscriptSegments.length = 0;
   transcriptSegmentArrivalTimes.clear();
