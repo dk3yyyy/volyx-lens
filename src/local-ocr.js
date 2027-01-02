@@ -58,6 +58,31 @@ function hasUnsafeHelperSymlink(helperPath) {
   }
 }
 
+// Execution is only as trustworthy as the file and the directory holding it.
+// Root-owned system binaries and files owned by the current user are trusted;
+// anything owned by another local user could be swapped in by that user.
+function ownerIsTrusted(stat) {
+  if (typeof process.getuid !== 'function') return true;
+  const uid = process.getuid();
+  return stat.uid === uid || stat.uid === 0;
+}
+
+// Group- or world-writable files and directories can be replaced by another
+// local user. POSIX mode bits are meaningless on Windows hosts.
+function permissionsAreSafe(stat) {
+  if (process.platform === 'win32') return true;
+  return (stat.mode & 0o022) === 0;
+}
+
+function parentDirectoryIsSafe(filePath) {
+  try {
+    const parent = fs.lstatSync(path.dirname(path.resolve(filePath)));
+    return parent.isDirectory() && permissionsAreSafe(parent) && ownerIsTrusted(parent);
+  } catch {
+    return false;
+  }
+}
+
 function validateVisionHelper(helperPath, platform = process.platform) {
   if (platform !== 'darwin') return { ready: false, reason: 'unsupported_platform' };
   try {
@@ -73,7 +98,8 @@ function validateVisionHelper(helperPath, platform = process.platform) {
     // POSIX mode bits and the exec bit are meaningless on Windows hosts.
     if (process.platform !== 'win32') {
       fs.accessSync(resolved, fs.constants.X_OK);
-      if (stat.mode & 0o002) return { ready: false, reason: 'unsafe_helper' };
+      if (!permissionsAreSafe(stat) || !ownerIsTrusted(stat)) return { ready: false, reason: 'unsafe_helper' };
+      if (!parentDirectoryIsSafe(resolved)) return { ready: false, reason: 'unsafe_helper' };
     }
     return { ready: true, helper: resolved };
   } catch {
@@ -102,31 +128,92 @@ function isExecutableFile(filePath) {
   }
 }
 
+// Shared validation for Tesseract binaries. The helper and its containing
+// directory must not be symlinks, must be owned by the current user or root,
+// and must not be group/world writable.
+function inspectTesseractHelper(tesseractPath) {
+  if (!tesseractPath) return { ready: false, reason: 'tesseract_missing' };
+  try {
+    if (hasUnsafeHelperSymlink(tesseractPath)) return { ready: false, reason: 'unsafe_helper' };
+    const resolved = fs.realpathSync(tesseractPath);
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) return { ready: false, reason: 'tesseract_missing' };
+    fs.accessSync(resolved, fs.constants.X_OK);
+    if (process.platform !== 'win32' && (!permissionsAreSafe(stat) || !ownerIsTrusted(stat))) {
+      return { ready: false, reason: 'unsafe_helper' };
+    }
+    if (!parentDirectoryIsSafe(resolved)) return { ready: false, reason: 'unsafe_helper' };
+    return { ready: true, helper: resolved, engine: 'tesseract' };
+  } catch {
+    return { ready: false, reason: 'tesseract_missing' };
+  }
+}
+
+function inspectBundleDirectory(dirPath) {
+  try {
+    const stat = fs.lstatSync(dirPath);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) return 'unsafe';
+    if (!permissionsAreSafe(stat) || !ownerIsTrusted(stat)) return 'unsafe';
+    return 'safe';
+  } catch (error) {
+    return error && error.code === 'ENOENT' ? 'missing' : 'unsafe';
+  }
+}
+
+function inspectBundleFile(filePath) {
+  try {
+    if (hasUnsafeHelperSymlink(filePath)) return 'unsafe';
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return 'unsafe';
+    if (!permissionsAreSafe(stat) || !ownerIsTrusted(stat)) return 'unsafe';
+    if (!parentDirectoryIsSafe(filePath)) return 'unsafe';
+    return 'safe';
+  } catch (error) {
+    return error && error.code === 'ENOENT' ? 'missing' : 'unsafe';
+  }
+}
+
+// Tesseract loads every shared library it needs from the directory on
+// LD_LIBRARY_PATH, so each entry there must be as trustworthy as the helper
+// itself. The same applies to tessdata, which Tesseract reads for language
+// data. Bundle directories are flat; symlinks and nested entries are rejected.
+function inspectBundleEntries(dirPath) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dirPath);
+  } catch (error) {
+    return error && error.code === 'ENOENT' ? 'missing' : 'unsafe';
+  }
+  for (const entry of entries) {
+    const state = inspectBundleFile(path.join(dirPath, entry));
+    if (state !== 'safe') return state;
+  }
+  return 'safe';
+}
+
 function resolveTesseractHelper({ tesseractPath, env = process.env, candidatePaths = TESSERACT_CANDIDATE_PATHS } = {}) {
   if (typeof tesseractPath === 'string' && tesseractPath) return tesseractPath;
   const override = env && typeof env.VOLYX_LENS_TESSERACT_BIN === 'string' ? env.VOLYX_LENS_TESSERACT_BIN : '';
   if (override) return override;
   const pathEnv = env && typeof env.PATH === 'string' ? env.PATH : '';
+  const candidates = [];
   for (const dir of pathEnv.split(':')) {
     if (!dir) continue;
     const candidate = path.join(dir, 'tesseract');
-    if (isExecutableFile(candidate)) return candidate;
+    if (isExecutableFile(candidate)) candidates.push(candidate);
   }
   for (const candidate of candidatePaths) {
-    if (isExecutableFile(candidate)) return candidate;
+    if (isExecutableFile(candidate)) candidates.push(candidate);
   }
-  return null;
+  // Prefer the first candidate that also passes the safety checks. Keep an
+  // unsafe executable as a last resort so validation can report why it was
+  // rejected instead of claiming Tesseract is missing.
+  return candidates.find((candidate) => inspectTesseractHelper(candidate).ready) || candidates[0] || null;
 }
 
 function validateTesseractHelper(tesseractPath, platform = process.platform) {
   if (platform !== 'linux') return { ready: false, reason: 'unsupported_platform' };
-  if (!tesseractPath) return { ready: false, reason: 'tesseract_missing' };
-  try {
-    if (!isExecutableFile(tesseractPath)) return { ready: false, reason: 'tesseract_missing' };
-    return { ready: true, helper: fs.realpathSync(tesseractPath), engine: 'tesseract' };
-  } catch {
-    return { ready: false, reason: 'tesseract_missing' };
-  }
+  return inspectTesseractHelper(tesseractPath);
 }
 
 // The bundled Tesseract shipped inside the Linux AppImage: native/tesseract/
@@ -148,11 +235,32 @@ function resolveBundledTesseractHelper({ app = null, resourcesPath = process.res
 function validateBundledTesseractHelper(bundle, platform = process.platform) {
   if (platform !== 'linux') return { ready: false, reason: 'unsupported_platform' };
   try {
-    if (!isExecutableFile(bundle.helper)) return { ready: false, reason: 'tesseract_missing' };
-    if (!fs.existsSync(path.join(bundle.tessdata, 'eng.traineddata'))) return { ready: false, reason: 'tesseract_missing' };
+    const helper = inspectTesseractHelper(bundle.helper);
+    if (!helper.ready) return { ready: false, reason: helper.reason === 'unsafe_helper' ? 'unsafe_helper' : 'tesseract_missing' };
+    // LD_LIBRARY_PATH and TESSDATA_PREFIX point at these directories, so a
+    // writable directory lets another local user swap in a shared library or
+    // traineddata.
+    if (bundle.lib) {
+      const lib = inspectBundleDirectory(bundle.lib);
+      if (lib === 'unsafe') return { ready: false, reason: 'unsafe_helper' };
+      if (lib === 'safe') {
+        const libraries = inspectBundleEntries(bundle.lib);
+        if (libraries === 'unsafe') return { ready: false, reason: 'unsafe_helper' };
+        if (libraries === 'missing') return { ready: false, reason: 'tesseract_missing' };
+      }
+    }
+    const tessdata = inspectBundleDirectory(bundle.tessdata);
+    if (tessdata === 'unsafe') return { ready: false, reason: 'unsafe_helper' };
+    if (tessdata === 'missing') return { ready: false, reason: 'tesseract_missing' };
+    const tessdataEntries = inspectBundleEntries(bundle.tessdata);
+    if (tessdataEntries === 'unsafe') return { ready: false, reason: 'unsafe_helper' };
+    if (tessdataEntries === 'missing') return { ready: false, reason: 'tesseract_missing' };
+    const traineddata = inspectBundleFile(path.join(bundle.tessdata, 'eng.traineddata'));
+    if (traineddata === 'unsafe') return { ready: false, reason: 'unsafe_helper' };
+    if (traineddata === 'missing') return { ready: false, reason: 'tesseract_missing' };
     return {
       ready: true,
-      helper: fs.realpathSync(bundle.helper),
+      helper: helper.helper,
       engine: 'tesseract',
       extraEnv: {
         LD_LIBRARY_PATH: bundle.lib,
@@ -269,11 +377,22 @@ function runTesseractHelper(options) {
   });
 }
 
+// A missing candidate can sit ahead of a rejected one (for example, no bundled
+// Tesseract but a system helper that failed its safety check). Prefer a ready
+// candidate, then a safety failure, so the UI does not claim Tesseract is
+// simply not installed when a helper was found and rejected.
+function pickOcrCandidate(candidates) {
+  return candidates.find((candidate) => candidate.ready)
+    || candidates.find((candidate) => candidate.reason === 'unsafe_helper')
+    || candidates[0];
+}
+
 function createLocalOcr({
   platform = process.platform,
   helperPath,
   tesseractPath,
   bundledTesseract,
+  candidatePaths = TESSERACT_CANDIDATE_PATHS,
   env = process.env,
   app = null,
   resourcesPath = process.resourcesPath,
@@ -282,7 +401,7 @@ function createLocalOcr({
   timeoutMs = DEFAULT_TIMEOUT_MS,
 } = {}) {
   const resolvedPath = helperPath || resolveVisionHelper({ app, resourcesPath, projectDir });
-  const resolvedTesseract = resolveTesseractHelper({ tesseractPath, env });
+  const resolvedTesseract = resolveTesseractHelper({ tesseractPath, env, candidatePaths });
   const activeChildren = new Map();
   const pendingJobs = new Set();
   const queuedJobs = [];
@@ -347,7 +466,7 @@ function createLocalOcr({
 
   function availability() {
     const candidates = validateOcrHelper();
-    const config = candidates.find((candidate) => candidate.ready) || candidates[0];
+    const config = pickOcrCandidate(candidates);
     return { available: config.ready, engine: config.engine, reason: config.reason };
   }
 
@@ -361,9 +480,10 @@ function createLocalOcr({
     if (queued.state.cancelled || queued.generation !== generation) {
       result = { status: 'cancelled' };
     } else {
-      const candidates = validateOcrHelper().filter((candidate) => candidate.ready);
+      const allCandidates = validateOcrHelper();
+      const candidates = allCandidates.filter((candidate) => candidate.ready);
       if (!candidates.length) {
-        result = { status: 'unavailable', reason: validateOcrHelper()[0].reason };
+        result = { status: 'unavailable', reason: pickOcrCandidate(allCandidates).reason };
       } else {
         let image;
         try { image = decodeImageDataUrl(queued.dataUrl); }
