@@ -381,3 +381,45 @@ test('a check during or after a download cannot clobber the downloaded state', a
   await manager.install();
   assert.equal(updater.installed, true);
 });
+
+test('checking events and errors cannot disturb a download in progress or already ready', async () => {
+  const { manager, updater } = fixture();
+  const checking = manager.check();
+  updater.emit('update-available', { version: '0.3.0' });
+  await checking;
+  let finishDownload;
+  updater.downloadUpdate = () => new Promise((resolve) => { finishDownload = resolve; });
+  const downloading = manager.download();
+  updater.emit('checking-for-update');
+  assert.equal(manager.getState().status, 'downloading');
+  updater.emit('error', new Error('stale check failure'));
+  assert.equal(manager.getState().status, 'downloading', 'a check error cannot replace the active download');
+  updater.emit('download-progress', { percent: 80 });
+  finishDownload(['/tmp/update.zip']);
+  await downloading;
+  assert.equal(manager.getState().status, 'downloaded');
+
+  updater.emit('checking-for-update');
+  assert.equal(manager.getState().status, 'downloaded');
+  updater.emit('error', new Error('late check failure'));
+  assert.equal(manager.getState().status, 'downloaded', 'a check error cannot replace a ready update');
+  assert.equal(manager.getState().availableVersion, '0.3.0');
+});
+
+test('a download rejection while a check waits resolves both calls to the error state', async () => {
+  const { manager, updater } = fixture();
+  const initialCheck = manager.check();
+  updater.emit('update-available', { version: '0.3.0' });
+  await initialCheck;
+  let rejectDownload;
+  updater.downloadUpdate = () => new Promise((resolve, reject) => { rejectDownload = reject; });
+  const downloading = manager.download();
+  const waitingCheck = manager.check();
+  rejectDownload(new Error('disk full'));
+  const [downloadResult, checkResult] = await Promise.all([downloading, waitingCheck]);
+  for (const result of [downloadResult, checkResult]) {
+    assert.equal(result.status, 'error');
+    assert.equal(result.availableVersion, null);
+  }
+  assert.equal(manager.getState().status, 'error');
+});
