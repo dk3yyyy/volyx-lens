@@ -93,6 +93,7 @@ test('privileged IPC, navigation, and media permission paths are bound to the ex
 });
 
 test('main-process shortcuts honor modal state while emergency quit remains available', () => {
+  const { DEFAULT_SHORTCUT_DEFS } = require('../src/shortcut-defaults');
   assert.match(preload, /setModalState: \(open\)/);
   assert.match(preload, /rendererReady: \(\)/);
   assert.match(main, /let uiModalOpen = true/);
@@ -101,7 +102,8 @@ test('main-process shortcuts honor modal state while emergency quit remains avai
   assert.match(main, /onTrusted\('ui:modal-state'/);
   assert.match(main, /const whileUnblocked/);
   assert.match(main, /handler: whileUnblocked\(\(\) => runFeature/);
-  assert.match(main, /feature: 'Stop all and quit'[\s\S]*handler: stopAllAndQuit/);
+  assert.equal(DEFAULT_SHORTCUT_DEFS.find((def) => def.id === 'quit').feature, 'Stop all and quit');
+  assert.match(main, /\{ \.\.\.quit, handler: stopAllAndQuit \}/);
   assert.match(renderer, /volyxLens\.setModalState\(true\)/);
   assert.match(renderer, /volyxLens\.setModalState\(false\)/);
 });

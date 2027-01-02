@@ -167,9 +167,12 @@ function validateRemap({ id, accelerator, definitions, platform = 'darwin' }) {
 // The proposed set is validated as a whole. Checking one entry against the others'
 // defaults rejected a straight swap, because each new key still collided with the
 // value the other shortcut was about to give up (VR-17).
-function sanitizeShortcutsPatch({ patch = {}, defaultDefinitions = [], platform = 'darwin' }) {
+function sanitizeShortcutsPatch({ patch = {}, defaultDefinitions = [], platform = 'darwin', preferOverrides = false }) {
   const invalid = [];
   const active = {};
+  // Defaults that yield to an explicit saved override when a new release
+  // introduces an accelerator the user already chose for another action.
+  const suppressedDefaults = new Set();
 
   for (const [id, rawAccelerator] of Object.entries(patch)) {
     if (!defaultDefinitions.some((def) => def.id === id)) {
@@ -195,10 +198,22 @@ function sanitizeShortcutsPatch({ patch = {}, defaultDefinitions = [], platform 
   // Re-check after every rejection: dropping one override puts its default back,
   // which can clear or create a conflict for another entry. Bounded by the number
   // of entries, so this always settles.
-  for (let pass = 0; pass <= Object.keys(active).length; pass += 1) {
-    const simulated = applyShortcuts({ defaultDefinitions, overrides: active });
+  for (let pass = 0; pass <= Object.keys(active).length + defaultDefinitions.length; pass += 1) {
+    const simulated = applyShortcuts({ defaultDefinitions, overrides: active })
+      .filter((def) => !suppressedDefaults.has(def.id));
     const offenders = new Map();
     for (const conflict of findConflicts(simulated, platform)) {
+      // On load, a saved override is a choice the user already made. When it
+      // collides with another shortcut's *default*, keep the override and
+      // suppress that default instead of silently reassigning the user's key.
+      if (preferOverrides && conflict.kind === 'duplicate') {
+        const activeIds = conflict.ids.filter((id) => Object.hasOwn(active, id));
+        const defaultIds = conflict.ids.filter((id) => defaultDefinitions.some((def) => def.id === id) && !Object.hasOwn(active, id));
+        if (activeIds.length === 1 && defaultIds.length > 0) {
+          for (const id of defaultIds) suppressedDefaults.add(id);
+          continue;
+        }
+      }
       for (const id of conflict.ids) {
         if (Object.hasOwn(active, id) && !offenders.has(id)) offenders.set(id, conflict.kind);
       }
@@ -213,7 +228,7 @@ function sanitizeShortcutsPatch({ patch = {}, defaultDefinitions = [], platform 
     }
   }
 
-  return { valid: active, invalid };
+  return { valid: active, invalid, suppressedDefaults: [...suppressedDefaults] };
 }
 
 // Merges custom shortcut overrides onto default definitions.

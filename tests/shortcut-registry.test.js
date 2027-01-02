@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createShortcutRegistry } = require('../src/shortcut-registry');
+const { sanitizeShortcutsPatch } = require('../src/shortcut-validator');
+const { DEFAULT_SHORTCUT_DEFS } = require('../src/shortcut-defaults');
 
 function definitions() {
   return [
@@ -171,4 +173,52 @@ test('restoring a default is refused when another override now owns that key', (
   assert.equal(restore.ok, false);
   assert.match(restore.error, /already in use by Solve screen/);
   assert.deepEqual(registry.getOverrides(), { assist: 'CommandOrControl+K', solve: 'CommandOrControl+Return' });
+});
+
+test('an upgrade preserves a saved binding that collides with the new Solve default', () => {
+  const adapter = trackingAdapter();
+  const loaded = sanitizeShortcutsPatch({
+    patch: { quit: 'CommandOrControl+Shift+H' },
+    defaultDefinitions: DEFAULT_SHORTCUT_DEFS,
+    platform: 'win32',
+    preferOverrides: true,
+  });
+  const registry = createShortcutRegistry({
+    globalShortcut: adapter,
+    platform: 'win32',
+    definitions: DEFAULT_SHORTCUT_DEFS.map((def) => ({ ...def, handler() {} })),
+  });
+  registry.loadOverrides(loaded.valid, { suppressedDefaults: loaded.suppressedDefaults });
+  const status = registry.register();
+  const quit = status.find((entry) => entry.id === 'quit');
+  const solve = status.find((entry) => entry.id === 'solve');
+  assert.equal(quit.registered, true, 'the saved custom binding is registered');
+  assert.equal(adapter.registered.has('CommandOrControl+Shift+H'), true);
+  assert.equal(quit.isCustom, true);
+  assert.equal(solve.registered, false, 'Solve does not take the saved key');
+  assert.equal(solve.displayAccelerator, '—');
+  assert.match(solve.message, /in use by Stop all and quit/);
+});
+
+test('rebinding away from a saved key brings the suppressed default back', () => {
+  const adapter = trackingAdapter();
+  const loaded = sanitizeShortcutsPatch({
+    patch: { quit: 'CommandOrControl+Shift+H' },
+    defaultDefinitions: DEFAULT_SHORTCUT_DEFS,
+    platform: 'win32',
+    preferOverrides: true,
+  });
+  const registry = createShortcutRegistry({
+    globalShortcut: adapter,
+    platform: 'win32',
+    definitions: DEFAULT_SHORTCUT_DEFS.map((def) => ({ ...def, handler() {} })),
+  });
+  registry.loadOverrides(loaded.valid, { suppressedDefaults: loaded.suppressedDefaults });
+  registry.register();
+  const moved = registry.remap('quit', 'Control+Alt+Q');
+  assert.equal(moved.ok, true);
+  const solve = registry.status().find((entry) => entry.id === 'solve');
+  assert.equal(solve.registered, true, 'the freed default is registered without a restart');
+  assert.equal(adapter.registered.has('CommandOrControl+Shift+H'), true);
+  assert.equal(adapter.registered.has(moved.accelerator), true);
 });

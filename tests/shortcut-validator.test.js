@@ -269,3 +269,28 @@ test('the shipped default shortcuts do not collide with reserved system shortcut
     }
   }
 });
+
+test('a saved binding wins over a newly introduced default on load', () => {
+  const { DEFAULT_SHORTCUT_DEFS } = require('../src/shortcut-defaults');
+  // Before this release Solve defaulted to Cmd/Ctrl+H, so Save could hold the
+  // new default key. Upgrading must not silently give that key to Solve.
+  const saved = { quit: 'CommandOrControl+Shift+H' };
+  const loaded = sanitizeShortcutsPatch({
+    patch: saved,
+    defaultDefinitions: DEFAULT_SHORTCUT_DEFS,
+    platform: 'win32',
+    preferOverrides: true,
+  });
+  assert.deepEqual(loaded.valid, saved);
+  assert.deepEqual(loaded.invalid, []);
+  assert.deepEqual(loaded.suppressedDefaults, ['solve'], 'the conflicting new default yields');
+
+  // An explicit in-app remap still cannot steal another shortcut's default.
+  const interactive = sanitizeShortcutsPatch({
+    patch: saved,
+    defaultDefinitions: DEFAULT_SHORTCUT_DEFS,
+    platform: 'win32',
+  });
+  assert.deepEqual(interactive.valid, {});
+  assert.equal(interactive.invalid[0].id, 'quit');
+});

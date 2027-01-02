@@ -5095,10 +5095,16 @@ function getShortcutStatus() { return shortcutRegistry.status(); }
 function registerShortcuts() { return shortcutRegistry.register(); }
 
 function applyShortcutOverrides(overrides = {}) {
-  const valid = sanitizeShortcutsPatch({ patch: overrides, defaultDefinitions: DEFAULT_SHORTCUT_DEFS, platform: process.platform });
+  const valid = sanitizeShortcutsPatch({
+    patch: overrides,
+    defaultDefinitions: DEFAULT_SHORTCUT_DEFS,
+    platform: process.platform,
+    // A person's saved binding outranks a default introduced in a new release.
+    preferOverrides: true,
+  });
   // Keep saved bindings even when the OS currently refuses them; the following
   // registerShortcuts() and later retries will attempt them again.
-  shortcutRegistry.loadOverrides(valid.valid);
+  shortcutRegistry.loadOverrides(valid.valid, { suppressedDefaults: valid.suppressedDefaults });
   return valid;
 }
 

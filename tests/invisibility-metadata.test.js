@@ -27,10 +27,12 @@ test('window metadata uses a neutral title in both main and renderer', () => {
 });
 
 test('capture protection, global shortcuts, and Volyx Lens packaged identity remain intact', () => {
+  const { DEFAULT_SHORTCUT_DEFS } = require('../src/shortcut-defaults');
   assert.match(main, /VOLYX_LENS_NO_PROTECT/);
-  assert.match(main, /accelerator: 'CommandOrControl\+Return'/);
-  assert.match(main, /accelerator: 'CommandOrControl\+H'/);
-  assert.match(main, /accelerator: 'CommandOrControl\+Shift\+X'/);
+  assert.match(main, /const \{ DEFAULT_SHORTCUT_DEFS \} = require\('\.\/src\/shortcut-defaults'\)/);
+  assert.equal(DEFAULT_SHORTCUT_DEFS.find((def) => def.id === 'assist').accelerator, 'CommandOrControl+Return');
+  assert.equal(DEFAULT_SHORTCUT_DEFS.find((def) => def.id === 'solve').accelerator, 'CommandOrControl+Shift+H');
+  assert.equal(DEFAULT_SHORTCUT_DEFS.find((def) => def.id === 'quit').accelerator, 'CommandOrControl+Shift+X');
   assert.equal(pkg.build.productName, 'Volyx Lens');
   assert.equal(pkg.build.appId, 'ai.volyx.lens');
   assert.equal(Object.hasOwn(pkg.build.mac, 'executableName'), false);
