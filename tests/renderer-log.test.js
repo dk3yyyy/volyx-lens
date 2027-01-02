@@ -67,7 +67,7 @@ test('the Windows loopback start asks for capture before declaring display inten
   const start = renderer.indexOf("$('#stop-btn').addEventListener");
   const block = renderer.slice(start, start + 1600);
   const toggle = block.indexOf('volyxLens.captureToggle()');
-  const audio = block.indexOf('startSystemAudio()');
+  const audio = block.indexOf('start: startSystemAudio');
   assert.ok(toggle > -1, 'the handler requests a capture toggle');
   assert.ok(audio > -1, 'and starts Windows system audio');
   assert.ok(toggle < audio, 'in that order');

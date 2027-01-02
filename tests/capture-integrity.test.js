@@ -228,6 +228,36 @@ test('Windows loopback requests restrictOwnAudio; other platforms keep plain aud
   assert.ok(html.indexOf('<script src="capture-guards.js"></script>') < html.indexOf('<script src="renderer.js"></script>'), 'guards load before renderer.js');
 });
 
+test('a failed click-started Windows loopback attempt is not retried by capture:state', () => {
+  const gate = captureGuards.createSystemAudioStartGate();
+  let starts = 0;
+  const start = () => { starts += 1; };
+  assert.equal(gate.startFromGesture({ platform: 'win32', systemEnabled: true, start }), true, 'the click makes its gesture-backed attempt');
+  assert.equal(starts, 1);
+  // The click's getDisplayMedia request fails asynchronously, then main's
+  // capture:state arrives for the same session.
+  assert.equal(gate.onCaptureState({ platform: 'win32', start }), false, 'capture:state must not retry without a fresh gesture');
+  assert.equal(starts, 1, 'getDisplayMedia is requested only once');
+
+  gate.reset();
+  assert.equal(gate.onCaptureState({ platform: 'win32', start }), true, 'a shortcut-initiated session still starts loopback once');
+  assert.equal(gate.onCaptureState({ platform: 'win32', start }), false, 'a shortcut session also attempts only once');
+  assert.equal(starts, 2);
+
+  gate.reset();
+  assert.equal(gate.startFromGesture({ platform: 'darwin', systemEnabled: true, start }), false, 'macOS uses the main-process source');
+  assert.equal(gate.onCaptureState({ platform: 'darwin', start }), false);
+  assert.equal(gate.startFromGesture({ platform: 'win32', systemEnabled: false, start }), false, 'a disabled channel never starts');
+  assert.equal(starts, 2);
+
+  assert.equal(captureGuards.shouldStartSystemAudioOnActive({ platform: 'win32', attempted: false }), true);
+  assert.equal(captureGuards.shouldStartSystemAudioOnActive({ platform: 'win32', attempted: true }), false);
+  assert.match(renderer, /if \(turningOn\) systemAudioGate\.startFromGesture\(\{\s*platform: volyxLens\.platform,\s*systemEnabled: systemEnabled\(\),\s*start: startSystemAudio,/);
+  assert.match(renderer, /else systemAudioGate\.onCaptureState\(\{ platform: volyxLens\.platform, start: startSystemAudio \}\);/);
+  assert.match(renderer, /captureEpoch \+= 1;\s*systemAudioGate\.reset\(\);/);
+  assert.match(renderer, /if \(turningOn\) systemAudioGate\.reset\(\);/);
+});
+
 test('a zero-channel input device is rejected in favour of the default microphone', () => {
   assert.equal(captureGuards.hasNoInputChannels({ channelCount: 0 }), true);
   assert.equal(captureGuards.hasNoInputChannels({ getSettings: () => ({ channelCount: 0 }) }), true);

@@ -107,7 +107,7 @@ test('renderer keeps macOS system PCM out of the preload boundary', () => {
   assert.match(main, /await systemAudioCapture\.stop\(\{ immediate: true \}\)/);
   assert.match(main, /async function shutdownAll\(\)[\s\S]*?await systemAudioCapture\.stop\(\{ immediate: true \}\)/);
   assert.match(renderer, /volyxLens\.platform === 'win32'/);
-  assert.match(renderer, /else if \(volyxLens\.platform === 'win32'\) startSystemAudio\(\)/,
+  assert.match(renderer, /else systemAudioGate\.onCaptureState\(\{ platform: volyxLens\.platform, start: startSystemAudio \}\);/,
     'the capture:state handler must not open renderer loopback on Linux');
   assert.doesNotMatch(renderer, /else if \(volyxLens\.platform !== 'darwin'\) startSystemAudio\(\)/);
   assert.match(renderer, /if \(epoch !== captureEpoch\) return null;\n\s*setAudioHealth\('them', 'Failed', 0\);/,

@@ -27,6 +27,38 @@
     return { video, audio: true };
   }
 
+  // Windows is the only platform whose loopback capture starts in the
+  // renderer. A click already made that getDisplayMedia call with fresh user
+  // activation; capture:state must only start it for shortcut-initiated
+  // sessions, never retry a failed click attempt without a gesture.
+  function shouldStartSystemAudioOnActive({ platform, attempted } = {}) {
+    return platform === WINDOWS_PLATFORM && attempted !== true;
+  }
+
+  // Per-session state for that rule. A click attempt consumes the gesture even
+  // if getDisplayMedia fails asynchronously; capture:state therefore must not
+  // retry it. A shortcut-initiated session (no click attempt) still gets one
+  // attempt when capture becomes active.
+  function createSystemAudioStartGate() {
+    let attempted = false;
+    return {
+      startFromGesture({ platform, systemEnabled, start } = {}) {
+        if (platform !== WINDOWS_PLATFORM || systemEnabled !== true || typeof start !== 'function') return false;
+        attempted = true;
+        start();
+        return true;
+      },
+      onCaptureState({ platform, start } = {}) {
+        if (!shouldStartSystemAudioOnActive({ platform, attempted }) || typeof start !== 'function') return false;
+        attempted = true;
+        start();
+        return true;
+      },
+      reset() { attempted = false; },
+      get attempted() { return attempted; },
+    };
+  }
+
   function channelCountOf(input) {
     if (!input) return null;
     let settings = input;
@@ -78,6 +110,8 @@
   return {
     WINDOWS_PLATFORM,
     displayMediaConstraints,
+    shouldStartSystemAudioOnActive,
+    createSystemAudioStartGate,
     channelCountOf,
     hasNoInputChannels,
     isSelectableInput,
