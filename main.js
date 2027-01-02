@@ -466,6 +466,9 @@ let localSpeechLeaseTimer = null;
 let transcriptProcessingOptions = { enabled: true, normalizeDigits: true, rules: [] };
 let activeCustomVocabulary = '';
 const drainingRealtimeManagers = new Set();
+// Maps a retired manager to the transcript epoch opened by its retry drain: a
+// late final marks a gap only in that kept run, never in a later cleared one.
+const retiredRealtimeManagers = new WeakMap();
 let transcriptionMode = 'idle';
 let sessionGeneration = 0;
 let transcriptEpoch = 0;
@@ -2111,7 +2114,19 @@ async function startTranscriptionPipeline() {
   stopFlushLoop();
   const previous = realtimeManager;
   realtimeManager = null;
-  if (previous) previous.stop();
+  if (previous) {
+    // A restarted pipeline keeps the transcript, so let the old connection
+    // finish its drain here instead of dropping its trailing final behind the
+    // identity guard while the replacement starts.
+    drainingRealtimeManagers.add(previous);
+    try {
+      await previous.stop();
+    } catch {
+      // A failed teardown must not prevent the replacement pipeline from starting.
+    } finally {
+      drainingRealtimeManagers.delete(previous);
+    }
+  }
   const previousLocal = localSpeechStreamManager;
   localSpeechStreamManager = null;
   if (previousLocal) {
@@ -2377,7 +2392,14 @@ async function startTranscriptionPipeline() {
       onLateFinal: (event) => {
         // The channel finished its drain without this final, so main can no longer
         // record it. One gap row marks the hole instead of losing it silently.
-        if (generation !== sessionGeneration || epoch !== transcriptEpoch || realtimeManager) return;
+        if (generation !== sessionGeneration || epoch !== transcriptEpoch) {
+          // A retry raises a fresh epoch for the restarted pipeline, so the
+          // retired manager no longer matches it. Its tail still belongs to the
+          // kept transcript and must be marked as a gap when it arrives late.
+          if (retiredRealtimeManagers.get(manager) !== transcriptEpoch || realtimeManager === manager) return;
+        } else if (realtimeManager === manager) {
+          return;
+        }
         send('transcript:gap', {
           ts: Date.now(),
           reason: 'realtime-drain-timeout',
@@ -2440,7 +2462,7 @@ function startLocalSpeechLeaseRefresh(manager, intervalMs = LOCAL_SPEECH_LEASE_R
   if (typeof localSpeechLeaseTimer.unref === 'function') localSpeechLeaseTimer.unref();
 }
 
-async function stopTranscriptionPipeline({ immediate = false } = {}) {
+async function stopTranscriptionPipeline({ immediate = false, preserveRealtimeTail = false } = {}) {
   stopFlushLoop();
   if (immediate) cancelOfflineTranscriptions();
   const previousMode = transcriptionMode;
@@ -2455,6 +2477,16 @@ async function stopTranscriptionPipeline({ immediate = false } = {}) {
     // transcript. Invalidate the pipeline run instead, so a deferred batch STT
     // result cannot record into the restarted pipeline or clear its busy flag.
     const stopGeneration = sessionGeneration;
+    if (preserveRealtimeTail && manager) {
+      // A retry rebuilds the Realtime connection but keeps the transcript. Drain
+      // the old connection while its epoch is still current, so its trailing
+      // final is recorded (and a missed drain window still emits a gap) instead
+      // of being discarded by the epoch fence below.
+      retiredRealtimeManagers.set(manager, transcriptEpoch + 1);
+      drainingRealtimeManagers.add(manager);
+      await Promise.allSettled([manager.stop()]);
+      drainingRealtimeManagers.delete(manager);
+    }
     const stopEpoch = (transcriptEpoch += 1);
     micEchoCoordinator.clear();
     resetEchoState();
@@ -4178,7 +4210,7 @@ function retryTranscription() {
   const operation = async () => {
     if (!state.capturing) return { ok: false, message: 'Start listening before retrying Realtime.' };
     resetSttErrorState();
-    const stopped = await stopTranscriptionPipeline({ immediate: true });
+    const stopped = await stopTranscriptionPipeline({ immediate: true, preserveRealtimeTail: true });
     if (stopped && stopped.applied === false) {
       return { ok: false, message: 'Listening changed before Realtime could restart.' };
     }
