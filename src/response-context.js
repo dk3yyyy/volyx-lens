@@ -5,21 +5,22 @@ const CONVERSATION_REQUIRED_MODES = new Set(['assist-conversation', 'say', 'foll
 const SCREEN_NOUN = 'screen|screenshot|image|diagram|window|page';
 const SCREEN_VERB = 'look at|analy[sz]e|check|read|use|capture|inspect|view';
 // "see"/"review"/"explain" and friends describe the screen when paired with an
-// explicit determiner ("see my screen", "review the screenshot"). The optional
+// explicit determiner ("see my screen", "review the screenshot"); without one
+// they can name technical concepts ("explain screen readers"). The optional
 // determiner on the older verbs is kept for phrases like "check screenshot".
 const BROAD_SCREEN_VERB = 'see|review|show|summari[sz]e|describe|explain|interpret|understand|tell me about|walk me through';
 const SCREEN_MODIFIER = '(?:(?:attached|shared|full|entire|whole)\\s+)?';
-// "the image"/"the page"/"the window" can also name a technical concept
-// ("explain image embeddings", "page replacement", "window function"). Block
-// those compounds so broad verbs only attach a screenshot for screen references.
-const TECHNICAL_NOUN_TAIL = '(?!\\s+(?:embeddings?|formats?|compression|processing|generation|recognition|classification|segmentation|resolution|quality|sizes?|filters?|editing|files?|data|models?|pipelines?|captioning|augmentation|datasets?|encoders?|decoders?|retrieval|indexing|resizing|scaling|replacement|tables?|faults?|cache|frames?|functions?|manager|boundaries|allocation|eviction|walk|directory|rank|migration|references?|layout|types?|kinds?|tools?|libraries|library|handling|management|resize|software)\\b)';
+// "the image"/"the page"/"the window"/"the screen" can also name a technical
+// concept ("explain image embeddings", "page replacement", "window function",
+// "screen readers"). Block those compounds so verbs only attach a screenshot
+// for screen references.
+const TECHNICAL_NOUN_TAIL = '(?!\\s+(?:embeddings?|formats?|compression|processing|generation|recognition|classification|segmentation|resolutions?|quality|sizes?|filters?|editing|files?|data|models?|pipelines?|captioning|augmentation|datasets?|encoders?|decoders?|retrieval|indexing|resizing|scaling|replacement|tables?|faults?|cache|frames?|functions?|manager|boundaries|allocation|eviction|walk|directory|rank|migration|references?|layout|types?|kinds?|tools?|libraries|library|handling|management|resize|software|readers?|recordings?|sharing|saver|brightness|orientation|timeouts?|mirroring|rotation|refresh|dpi|apis?)\\b)';
 const SCREEN_REFERENCE = new RegExp([
   '(^\\s*(?:screen|screenshot)\\s*:)',
-  `\\b(?:on|from|in)\\s+(?:my|the|this|current)\\s+(?:${SCREEN_NOUN})\\b`,
-  `\\b(?:this|current)\\s+(?:${SCREEN_NOUN})\\b`,
-  `\\b(?:${SCREEN_VERB})\\s+(?:my|the|this|current)?\\s*${SCREEN_MODIFIER}(?:${SCREEN_NOUN})\\b`,
-  `\\b(?:${BROAD_SCREEN_VERB})\\s+(?:me\\s+)?(?:my|the|this|current)?\\s*${SCREEN_MODIFIER}(?:screen|screenshot)\\b`,
-  `\\b(?:${BROAD_SCREEN_VERB})\\s+(?:me\\s+)?(?:my|the|this|current)\\s+${SCREEN_MODIFIER}(?:image|diagram|window|page)\\b${TECHNICAL_NOUN_TAIL}`,
+  `\\b(?:on|from|in)\\s+(?:my|the|this|current)\\s+(?:${SCREEN_NOUN})\\b${TECHNICAL_NOUN_TAIL}`,
+  `\\b(?:this|current)\\s+(?:${SCREEN_NOUN})\\b${TECHNICAL_NOUN_TAIL}`,
+  `\\b(?:${SCREEN_VERB})\\s+(?:my|the|this|current)?\\s*${SCREEN_MODIFIER}(?:${SCREEN_NOUN})\\b${TECHNICAL_NOUN_TAIL}`,
+  `\\b(?:${BROAD_SCREEN_VERB})\\s+(?:me\\s+)?(?:my|the|this|current)\\s+${SCREEN_MODIFIER}(?:${SCREEN_NOUN})\\b${TECHNICAL_NOUN_TAIL}`,
   '\\btake a screenshot\\b',
   `\\b(?:visible|shown|displayed)\\b.*\\b(?:${SCREEN_NOUN})\\b`,
   '\\bshown (?:here|above|on[- ]screen)\\b',
