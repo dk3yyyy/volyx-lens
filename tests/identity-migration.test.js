@@ -108,3 +108,110 @@ test('legacy migration rejects symlinked source and destination directories', ()
   assert.deepEqual(migrateLegacyUserData({ legacyUserData: ordinaryLegacy, currentUserData: linkedDestination }).migrated, []);
   assert.equal(fs.existsSync(path.join(redirectedDestination, 'volyx-lens-data.json')), false);
 });
+
+test('legacy plaintext credentials are scrubbed after they have been migrated', () => {
+  const root = temporaryRoot();
+  const legacyUserData = path.join(root, 'volyx-lens');
+  const currentUserData = path.join(root, 'Volyx Lens');
+  fs.mkdirSync(legacyUserData, { recursive: true });
+  fs.writeFileSync(path.join(legacyUserData, 'volyx-lens-data.json'), JSON.stringify({
+    provider: 'openai',
+    apiKeys: { openai: 'sk-PLAINTEXT-KEY' },
+    credentials: { version: 1, mode: 'plaintext-fallback', values: { openai: 'sk-OLD-KEY' } },
+  }), { mode: 0o600 });
+  fs.writeFileSync(path.join(legacyUserData, 'personal-context.json'), JSON.stringify({
+    version: 1,
+    mode: 'plaintext-fallback',
+    values: { resume: '{"text":"private resume text"}' },
+  }), { mode: 0o600 });
+
+  const result = migrateLegacyUserData({ legacyUserData, currentUserData });
+  assert.deepEqual(result.migrated.sort(), ['personal-context.json', 'volyx-lens-data.json']);
+  assert.deepEqual(result.scrubbed.sort(), ['personal-context.json', 'volyx-lens-data.json']);
+
+  const legacyData = JSON.parse(fs.readFileSync(path.join(legacyUserData, 'volyx-lens-data.json'), 'utf8'));
+  assert.equal(legacyData.provider, 'openai', 'non-secret settings are preserved');
+  assert.equal('apiKeys' in legacyData, false);
+  assert.deepEqual(legacyData.credentials, { version: 1, mode: 'memory-only', values: {} });
+  const legacyContext = JSON.parse(fs.readFileSync(path.join(legacyUserData, 'personal-context.json'), 'utf8'));
+  assert.equal(legacyContext.mode, 'memory-only');
+  assert.deepEqual(legacyContext.values, {});
+  assert.equal(JSON.stringify(legacyContext).includes('private resume text'), false);
+});
+
+test('legacy plaintext credentials are scrubbed even when the current profile already exists', () => {
+  const root = temporaryRoot();
+  const legacyUserData = path.join(root, 'volyx-lens');
+  const currentUserData = path.join(root, 'Volyx Lens');
+  fs.mkdirSync(legacyUserData, { recursive: true });
+  fs.mkdirSync(currentUserData, { recursive: true });
+  fs.writeFileSync(path.join(legacyUserData, 'volyx-lens-data.json'), JSON.stringify({ apiKeys: { openai: 'sk-PLAINTEXT-KEY' } }), { mode: 0o600 });
+  fs.writeFileSync(path.join(currentUserData, 'volyx-lens-data.json'), '{"provider":"openai"}', { mode: 0o600 });
+
+  const result = migrateLegacyUserData({ legacyUserData, currentUserData });
+  assert.deepEqual(result.migrated, []);
+  assert.deepEqual(result.scrubbed, ['volyx-lens-data.json']);
+  const legacyData = JSON.parse(fs.readFileSync(path.join(legacyUserData, 'volyx-lens-data.json'), 'utf8'));
+  assert.equal('apiKeys' in legacyData, false);
+  assert.equal(fs.readFileSync(path.join(currentUserData, 'volyx-lens-data.json'), 'utf8'), '{"provider":"openai"}');
+});
+
+test('a legacy secret is left alone when the destination copy is refused', () => {
+  const root = temporaryRoot();
+  const legacyUserData = path.join(root, 'volyx-lens');
+  const currentUserData = path.join(root, 'Volyx Lens');
+  fs.mkdirSync(legacyUserData, { recursive: true });
+  const original = JSON.stringify({ apiKeys: { openai: 'sk-PLAINTEXT-KEY' } });
+  fs.writeFileSync(path.join(legacyUserData, 'volyx-lens-data.json'), original, { mode: 0o600 });
+
+  const result = migrateLegacyUserData({ legacyUserData, currentUserData, maxBytes: 4 });
+  assert.deepEqual(result.migrated, []);
+  assert.deepEqual(result.scrubbed, []);
+  assert.equal(fs.existsSync(path.join(currentUserData, 'volyx-lens-data.json')), false);
+  assert.equal(fs.readFileSync(path.join(legacyUserData, 'volyx-lens-data.json'), 'utf8'), original);
+});
+
+test('legacy secrets stay untouched when an existing destination is unusable', () => {
+  const cases = [
+    ['a directory', (destination) => fs.mkdirSync(destination)],
+    ['a symlink', (destination, root) => {
+      const target = path.join(root, 'elsewhere.json');
+      fs.writeFileSync(target, '{"provider":"azure"}');
+      fs.symlinkSync(target, destination);
+    }],
+    ['broken JSON', (destination) => fs.writeFileSync(destination, '{"provider":', { mode: 0o600 })],
+  ];
+  for (const [label, prepare] of cases) {
+    const root = temporaryRoot();
+    const legacyUserData = path.join(root, 'volyx-lens');
+    const currentUserData = path.join(root, 'Volyx Lens');
+    fs.mkdirSync(legacyUserData, { recursive: true });
+    fs.mkdirSync(currentUserData, { recursive: true });
+    const original = JSON.stringify({ provider: 'openai', apiKeys: { openai: 'sk-PLAINTEXT-KEY' } });
+    const legacyFile = path.join(legacyUserData, 'volyx-lens-data.json');
+    fs.writeFileSync(legacyFile, original, { mode: 0o600 });
+    prepare(path.join(currentUserData, 'volyx-lens-data.json'), root);
+
+    const result = migrateLegacyUserData({ legacyUserData, currentUserData });
+    assert.deepEqual(result.migrated, [], label);
+    assert.deepEqual(result.scrubbed, [], `${label}: legacy secrets are not erased`);
+    assert.equal(fs.readFileSync(legacyFile, 'utf8'), original, `${label}: legacy file is untouched`);
+  }
+});
+
+test('an oversized legacy file is not read or scrubbed when the destination already exists', () => {
+  const root = temporaryRoot();
+  const legacyUserData = path.join(root, 'volyx-lens');
+  const currentUserData = path.join(root, 'Volyx Lens');
+  fs.mkdirSync(legacyUserData, { recursive: true });
+  fs.mkdirSync(currentUserData, { recursive: true });
+  const legacyFile = path.join(legacyUserData, 'volyx-lens-data.json');
+  const oversized = JSON.stringify({ apiKeys: { openai: 'sk-PLAINTEXT-KEY' }, padding: 'x'.repeat(2048) });
+  fs.writeFileSync(legacyFile, oversized, { mode: 0o600 });
+  fs.writeFileSync(path.join(currentUserData, 'volyx-lens-data.json'), '{"provider":"openai"}', { mode: 0o600 });
+
+  const result = migrateLegacyUserData({ legacyUserData, currentUserData, maxBytes: 1024 });
+  assert.deepEqual(result.migrated, []);
+  assert.deepEqual(result.scrubbed, []);
+  assert.equal(fs.readFileSync(legacyFile, 'utf8'), oversized, 'the oversized file is left untouched');
+});
