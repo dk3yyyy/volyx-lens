@@ -471,21 +471,13 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
   // Name the other speaker. Display and export only; the turns themselves keep
   // their channel, so changing the name never rewrites who spoke.
   function updateParticipant(id, name) {
-    if (!isSafeId(id)) return { updated: false, reason: 'invalid_id' };
-    const target = recordPath(id);
-    let record;
-    let originalStat = null;
-    try {
-      originalStat = fsImpl.statSync(target);
-      record = JSON.parse(fsImpl.readFileSync(target, 'utf8'));
-    } catch {
-      return { updated: false, reason: 'not_found' };
-    }
-    if (!record || typeof record !== 'object') return { updated: false, reason: 'not_found' };
+    const loaded = readRecordForUpdate(id);
+    if (!loaded.record) return { updated: false, reason: loaded.reason };
+    const record = loaded.record;
     const value = String(name == null ? '' : name).replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
     record.participant = value || null;
     try {
-      writeRecord(target, record, originalStat);
+      writeRecord(loaded.target, record, loaded.stat);
     } catch {
       return { updated: false, reason: 'write_failed' };
     }
@@ -515,20 +507,12 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
   // Drop the readable copy and keep everything else. The raw transcript is the
   // record of what was said, so removing a cleaned copy must never touch it.
   function clearCleaned(id) {
-    if (!isSafeId(id)) return { updated: false, reason: 'invalid_id' };
-    const target = recordPath(id);
-    let record;
-    let originalStat = null;
-    try {
-      originalStat = fsImpl.statSync(target);
-      record = JSON.parse(fsImpl.readFileSync(target, 'utf8'));
-    } catch {
-      return { updated: false, reason: 'not_found' };
-    }
-    if (!record || typeof record !== 'object') return { updated: false, reason: 'not_found' };
+    const loaded = readRecordForUpdate(id);
+    if (!loaded.record) return { updated: false, reason: loaded.reason };
+    const record = loaded.record;
     record.cleaned = null;
     try {
-      writeRecord(target, record, originalStat);
+      writeRecord(loaded.target, record, loaded.stat);
     } catch {
       return { updated: false, reason: 'write_failed' };
     }
@@ -979,20 +963,12 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
   }
 
   function updateNotes(id, notes) {
-    if (!isSafeId(id)) return { updated: false, reason: 'invalid_id' };
-    const target = recordPath(id);
-    let originalStat = null;
-    let record;
-    try {
-      originalStat = fsImpl.statSync(target);
-      record = JSON.parse(fsImpl.readFileSync(target, 'utf8'));
-    } catch {
-      return { updated: false, reason: 'not_found' };
-    }
-    if (!record || typeof record !== 'object') return { updated: false, reason: 'not_found' };
+    const loaded = readRecordForUpdate(id);
+    if (!loaded.record) return { updated: false, reason: loaded.reason };
+    const record = loaded.record;
     record.notes = notes;
     try {
-      writeRecord(target, record, originalStat);
+      writeRecord(loaded.target, record, loaded.stat);
     } catch {
       return { updated: false, reason: 'write_failed' };
     }
@@ -1006,17 +982,9 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
   // timestamp always come from the saved turn, so a model cannot reassign who
   // said what.
   function updateCleaned(id, cleaned) {
-    if (!isSafeId(id)) return { updated: false, reason: 'invalid_id' };
-    const target = recordPath(id);
-    let record;
-    let originalStat = null;
-    try {
-      originalStat = fsImpl.statSync(target);
-      record = JSON.parse(fsImpl.readFileSync(target, 'utf8'));
-    } catch {
-      return { updated: false, reason: 'not_found' };
-    }
-    if (!record || typeof record !== 'object') return { updated: false, reason: 'not_found' };
+    const loaded = readRecordForUpdate(id);
+    if (!loaded.record) return { updated: false, reason: loaded.reason };
+    const record = loaded.record;
     const source = Array.isArray(record.turns) ? record.turns : [];
     const incoming = Array.isArray(cleaned && cleaned.texts) ? cleaned.texts : null;
     if (!incoming) return { updated: false, reason: 'invalid_payload' };
@@ -1050,7 +1018,7 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
       texts,
     };
     try {
-      writeRecord(target, record, originalStat);
+      writeRecord(loaded.target, record, loaded.stat);
     } catch {
       return { updated: false, reason: 'write_failed' };
     }
