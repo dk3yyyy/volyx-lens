@@ -589,6 +589,23 @@ fn pcm16_base64_to_16khz(encoded: &str, sample_rate: u32) -> Result<Vec<f32>, St
     resample_to_16khz(&samples, sample_rate)
 }
 
+/// Decodes a base64 WAV payload, enforcing the audio size limit *before* the
+/// decoder allocates. Shared by `transcribe` and `diarize-run` so neither path
+/// can regress into decoding an unbounded payload.
+fn wav_base64_to_16khz(encoded: &str) -> Result<Vec<f32>, (String, String)> {
+    ensure_base64_audio_size(encoded, "WAV")
+        .map_err(|message| ("audio_too_large".to_string(), message))?;
+    let wav = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|error| {
+            (
+                "invalid_audio".to_string(),
+                format!("Could not decode WAV payload: {error}"),
+            )
+        })?;
+    audio_to_16khz(&wav).map_err(|message| ("invalid_audio".to_string(), message))
+}
+
 fn request_sample_rate(request: &Value) -> Result<u32, (String, String)> {
     let Some(value) = request.get("sampleRate") else {
         return Ok(DEFAULT_AUDIO_SAMPLE_RATE);
@@ -940,24 +957,9 @@ fn handle_request(
                 );
             };
             let samples = if let Some(encoded) = request.get("wavBase64").and_then(Value::as_str) {
-                if let Err(message) = ensure_base64_audio_size(encoded, "WAV") {
-                    return (id, Err(("audio_too_large".to_string(), message)));
-                }
-                let wav = match base64::engine::general_purpose::STANDARD.decode(encoded) {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        return (
-                            id,
-                            Err((
-                                "invalid_audio".to_string(),
-                                format!("Could not decode WAV payload: {error}"),
-                            )),
-                        )
-                    }
-                };
-                match audio_to_16khz(&wav) {
+                match wav_base64_to_16khz(encoded) {
                     Ok(samples) => samples,
-                    Err(message) => return (id, Err(("invalid_audio".to_string(), message))),
+                    Err(error) => return (id, Err(error)),
                 }
             } else {
                 let encoded = request_pcm_base64(request);
@@ -1175,21 +1177,9 @@ fn handle_request(
                 .get("wavBase64")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let wav = match base64::engine::general_purpose::STANDARD.decode(encoded) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    return (
-                        id,
-                        Err((
-                            "invalid_audio".to_string(),
-                            format!("Could not decode WAV payload: {error}"),
-                        )),
-                    )
-                }
-            };
-            let samples = match audio_to_16khz(&wav) {
+            let samples = match wav_base64_to_16khz(encoded) {
                 Ok(samples) => samples,
-                Err(message) => return (id, Err(("invalid_audio".to_string(), message))),
+                Err(error) => return (id, Err(error)),
             };
             let mut options = RunOptions::default();
             if let Some(language) = request.get("language").and_then(Value::as_str) {
@@ -1505,7 +1495,8 @@ mod tests {
         audio_to_16khz, backend_for_preference, diarize_preset, ensure_base64_audio_size,
         handle_request, is_cpu_backend, is_tuning_rejection, pcm16_base64_to_16khz,
         request_sample_rate, request_stream_tuning, request_vocabulary, should_fallback_to_cpu,
-        speaker_segments_json, stream_ready_info, transcript_segments_json, StreamTuning,
+        speaker_segments_json, stream_ready_info, transcript_segments_json, wav_base64_to_16khz,
+        StreamTuning,
     };
     use base64::Engine;
     use hound::{SampleFormat, WavSpec, WavWriter};
@@ -1998,5 +1989,28 @@ mod tests {
         assert!(message.contains("maximum accepted"), "{message}");
         assert!(pcm16_base64_to_16khz(&oversized, 24_000).is_err());
         assert!(ensure_base64_audio_size("AAAA", "PCM").is_ok());
+    }
+
+    #[test]
+    fn oversized_wav_base64_is_rejected_before_decoding() {
+        // '!' is not valid base64: if the size check ran after decoding, this
+        // payload would be reported as invalid_audio instead of audio_too_large.
+        let oversized = "!".repeat(super::MAX_AUDIO_BASE64_CHARS + 4);
+        let (code, message) = wav_base64_to_16khz(&oversized).unwrap_err();
+        assert_eq!(code, "audio_too_large");
+        assert!(message.contains("maximum accepted"), "{message}");
+
+        let (code, message) = wav_base64_to_16khz("not base64!").unwrap_err();
+        assert_eq!(code, "invalid_audio");
+        assert!(
+            message.contains("Could not decode WAV payload"),
+            "{message}"
+        );
+
+        // A valid WAV still decodes and resamples as before.
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode(wav(&[0_i16; 240], 24_000, 1));
+        let samples = wav_base64_to_16khz(&encoded).unwrap();
+        assert_eq!(samples.len(), 160);
     }
 }
