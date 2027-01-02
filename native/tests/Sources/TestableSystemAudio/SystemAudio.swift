@@ -22,6 +22,78 @@ public enum SystemAudioEventCode: String {
     case internalError = "internal_error"
 }
 
+/// Mirrors `StopReason` in native/macos-system-audio.swift: only an explicit
+/// stop emits `stopped` and exits 0; fatal stream errors exit nonzero without a
+/// contradictory `stopped` event.
+public enum SystemAudioStopReason: Equatable {
+    case requested
+    case fatal(SystemAudioEventCode)
+
+    public var emitsStoppedEvent: Bool {
+        self == .requested
+    }
+
+    public var exitCode: Int32 {
+        switch self {
+        case .requested: return 0
+        case .fatal: return 2
+        }
+    }
+}
+
+/// Mirrors the first-signal-wins StopLatch in native/macos-system-audio.swift.
+public final class SystemAudioStopLatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reason: SystemAudioStopReason?
+    private var continuation: CheckedContinuation<SystemAudioStopReason, Never>?
+    private var waiterRegistered = false
+    private var waiterReady: [CheckedContinuation<Void, Never>] = []
+
+    public init() {}
+
+    /// True once a caller is actually suspended in `wait()`. Test hook only;
+    /// the production latch does not expose it.
+    public var hasRegisteredWaiter: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return waiterRegistered
+    }
+
+    /// Suspends until a caller has registered its continuation, so a test can
+    /// signal the wake-up path instead of racing the already-signalled path.
+    public func waitUntilWaiterRegistered() async {
+        await withCheckedContinuation { pending in
+            lock.lock()
+            if waiterRegistered { lock.unlock(); pending.resume(); return }
+            waiterReady.append(pending)
+            lock.unlock()
+        }
+    }
+
+    public func signal(_ reason: SystemAudioStopReason) {
+        lock.lock()
+        if self.reason != nil { lock.unlock(); return }
+        self.reason = reason
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(returning: reason)
+    }
+
+    public func wait() async -> SystemAudioStopReason {
+        await withCheckedContinuation { pending in
+            lock.lock()
+            if let reason { lock.unlock(); pending.resume(returning: reason); return }
+            continuation = pending
+            waiterRegistered = true
+            let ready = waiterReady
+            waiterReady = []
+            lock.unlock()
+            for waiter in ready { waiter.resume() }
+        }
+    }
+}
+
 public enum SystemAudioFrameType: UInt8 {
     case event = 1
     case pcm = 2
