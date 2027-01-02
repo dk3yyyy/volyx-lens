@@ -1478,6 +1478,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     const original = button.textContent;
     meetingNotesGenerating = true;
     button.disabled = true;
+    setMeetingActionBusy();
     meetingNotesText = '';
     const out = $('#meeting-notes-output');
     out.classList.add('hidden');
@@ -1512,6 +1513,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     } catch (error) { showStatus(error && error.message ? error.message : 'Meeting notes could not be generated.'); }
     finally {
       meetingNotesGenerating = false;
+      setMeetingActionBusy();
       // The shared buttons belong to whichever meeting is open now. Derive
       // their state instead of forcing them enabled: a response that lands
       // after a switch must not re-enable Generate while cleanup or a live
@@ -1656,11 +1658,12 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
   let meetingCleanRunning = false;
   let meetingNotesGenerating = false;
 
-  function setMeetingActionBusy(busy) {
+  function setMeetingActionBusy() {
+    const disabled = busy || meetingCleanRunning || meetingNotesGenerating;
     const clean = $('#meeting-clean');
     const notes = $('#meeting-notes-generate');
-    if (clean) clean.disabled = busy;
-    if (notes) notes.disabled = busy;
+    if (clean) clean.disabled = disabled;
+    if (notes) notes.disabled = disabled;
   }
 
   volyxLens.on('history:clean-progress', (payload) => {
@@ -1675,7 +1678,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     const requestedId = meetingDetail.id;
     const stillOpen = () => !!meetingDetail && meetingDetail.id === requestedId;
     meetingCleanRunning = true;
-    setMeetingActionBusy(true);
+    setMeetingActionBusy();
     showStatus('Cleaning the transcript\u2026');
     try {
       let confirmed = false;
@@ -1706,7 +1709,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
         break;
       }
     } catch (error) { showStatus(error && error.message ? error.message : 'The transcript could not be cleaned.'); }
-    finally { meetingCleanRunning = false; setMeetingActionBusy(false); }
+    finally { meetingCleanRunning = false; setMeetingActionBusy(); }
   });
 
   $('#meeting-history-search').addEventListener('input', () => {

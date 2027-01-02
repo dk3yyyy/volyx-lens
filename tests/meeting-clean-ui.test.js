@@ -188,3 +188,15 @@ test('the pane disables its model actions while a live answer runs', () => {
   assert.match(renderer, /finally \{\s*meetingNotesGenerating = false;/);
   assert.match(renderer, /notesNow\.disabled = busy \|\| meetingCleanRunning \|\| meetingNotesGenerating;/);
 });
+
+test('cleanup and notes cannot re-enable each other while a live answer is busy', () => {
+  const fn = renderer.match(/function setMeetingActionBusy\(\) \{[\s\S]*?\n  \}/);
+  assert.ok(fn, 'the shared action-state helper exists');
+  assert.match(fn[0], /const disabled = busy \|\| meetingCleanRunning \|\| meetingNotesGenerating;/);
+  assert.match(fn[0], /if \(clean\) clean\.disabled = disabled;/);
+  assert.match(fn[0], /if \(notes\) notes\.disabled = disabled;/);
+  const cleanupStart = renderer.indexOf("$('#meeting-clean').addEventListener");
+  const cleanup = renderer.slice(cleanupStart, cleanupStart + 3000);
+  assert.doesNotMatch(cleanup, /setMeetingActionBusy\(false\)/, 'the finally block must not force buttons enabled');
+  assert.match(cleanup, /meetingCleanRunning = false; setMeetingActionBusy\(\);/);
+});
