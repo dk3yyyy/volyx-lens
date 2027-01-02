@@ -357,7 +357,7 @@ ipcMain.handle('history:ask', (_event, payload) => {
     ? `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
     : '00:00:00';
   if (win) win.webContents.send('history:ask-token', { id: payload.id, text: 'The plan is on track <img src=x onerror=alert(1)> ' });
-  return { ok: true, id: payload.id, text: `The plan is on track <img src=x onerror=alert(1)> [${clock} #2].`, coverage: 'excerpts', truncated: true, sourceCount: 1, totalTurns: 3 };
+  return { ok: true, id: payload.id, text: `The plan is on track <img src=x onerror=alert(1)> [${clock} #2 Them].`, coverage: 'excerpts', truncated: true, sourceCount: 1, totalTurns: 3 };
 });
 ipcMain.handle('history:export', (_event, payload) => {
   calls.export.push(payload);

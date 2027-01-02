@@ -1331,7 +1331,7 @@
     const out = $('#meeting-qa-output');
     if (!out) return;
     out.replaceChildren();
-    const pattern = /\[((?:\d{2}:){2}\d{2}|--:--:--)(?: #(\d+))?\]/g;
+    const pattern = /\[((?:\d{2}:){2}\d{2}|--:--:--)(?: #(\d+))?(?: (?:You|Them))?\]/g;
     let last = 0;
     let match;
     while ((match = pattern.exec(text))) {

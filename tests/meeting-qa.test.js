@@ -72,7 +72,7 @@ test('the prompt carries the question, excerpts and no invented context', () => 
   assert.match(prompt, /^Question:\nWhat is the deadline\?/);
   assert.match(prompt, /\[09:00:00 #1 You\] Turn 0:/);
   assert.match(prompt, /Answer the question from these excerpts only\.$/);
-  assert.match(MEETING_QA_SYSTEM, /Cite the bracketed reference/);
+  assert.match(MEETING_QA_SYSTEM, /without the speaker name \(for example \[14:05:12 #41\]\)/);
   assert.equal(MAX_QUESTION_CHARACTERS, 2000);
 });
 
