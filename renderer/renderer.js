@@ -1310,6 +1310,7 @@
   }
 
   function resetMeetingQa() {
+    if (meetingQaBusy) volyxLens.historyAbortAsk().catch(() => {});
     meetingQaRequest += 1;
     meetingQaBusy = false;
     meetingQaText = '';
@@ -1323,27 +1324,35 @@
     if (coverage) { coverage.classList.add('hidden'); coverage.textContent = ''; }
   }
 
-  // Timestamps in the answer become buttons that scroll to that turn. Built
-  // with text nodes, never innerHTML: a model answer is plain text and must not
-  // be able to inject markup.
+  // Citations in the answer become buttons that scroll to the cited turn.
+  // Built with text nodes, never innerHTML: a model answer is plain text and
+  // must not be able to inject markup.
   function renderMeetingAnswer(text = meetingQaText) {
     const out = $('#meeting-qa-output');
     if (!out) return;
     out.replaceChildren();
-    const pattern = /\[(\d{2}:\d{2}:\d{2})\]/g;
+    const pattern = /\[((?:\d{2}:){2}\d{2}|--:--:--)(?: #(\d+))?\]/g;
     let last = 0;
     let match;
     while ((match = pattern.exec(text))) {
       if (match.index > last) out.append(document.createTextNode(text.slice(last, match.index)));
-      const citation = match[1];
+      const clock = match[1];
+      const turnNumber = match[2] ? Number(match[2]) : null;
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'citation-chip';
-      chip.textContent = citation;
+      chip.textContent = clock === '--:--:--' ? (turnNumber ? `turn ${turnNumber}` : 'turn') : clock;
       chip.title = 'Show this part of the transcript';
       chip.addEventListener('click', () => {
+        // Changes view lists only changed turns, so its rows do not line up
+        // with the transcript index. Return to a full view before targeting.
+        if (meetingViewMode === 'changes') {
+          meetingViewMode = hasCleanedView() ? 'cleaned' : 'processed';
+          renderMeetingTurns();
+        }
         const turns = readableMeetingTurns();
-        const index = turns.findIndex((turn) => localCitationClock(turn.ts) === citation);
+        let index = turnNumber ? turnNumber - 1 : -1;
+        if (!turns[index]) index = turns.findIndex((turn) => localCitationClock(turn.ts) === clock);
         const row = index >= 0 ? document.querySelectorAll('#meeting-history-turns .history-turn')[index] : null;
         if (!row) { showStatus('That turn is not in the transcript view.'); return; }
         row.scrollIntoView({ block: 'center' });
@@ -1542,10 +1551,12 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       if (result && result.ok) {
         meetingQaText = result.text || meetingQaText;
         renderMeetingAnswer(meetingQaText);
-        if (result.truncated) {
-          coverage.textContent = `Answered from ${result.sourceCount} of ${result.totalTurns} turns selected for this question.`;
-          coverage.classList.remove('hidden');
-        }
+        // Disclose what actually left the device: long meetings send only
+        // the selected turns, short ones send the whole saved transcript.
+        coverage.textContent = result.coverage === 'full'
+          ? `Sent the full transcript (${result.totalTurns} ${result.totalTurns === 1 ? 'turn' : 'turns'}) to your provider for this question.`
+          : `Sent ${result.sourceCount} of ${result.totalTurns} turns, selected locally for this question, to your provider.`;
+        coverage.classList.remove('hidden');
         if (!meetingQaText) showStatus('The provider returned an empty answer.');
       } else if (result && result.code !== 'canceled') {
         out.classList.add('hidden');

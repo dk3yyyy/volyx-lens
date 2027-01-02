@@ -570,6 +570,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .history-answer.hidden { display: none; }
 .history-answer .citation-chip { display: inline-block; margin: 0 1px; padding: 0 4px; border: 1px solid color-mix(in srgb, var(--cyan) 40%, transparent); border-radius: 4px; background: color-mix(in srgb, var(--cyan) 10%, transparent); color: var(--cyan); font: 600 10px var(--font); cursor: pointer; }
 .history-turn.citation-target { outline: 1px solid var(--cyan); outline-offset: 1px; }
+.history-qa-hint { margin: 2px 0 0; color: var(--tx-mut); font-size: 10px; line-height: 1.35; }
 .history-qa-coverage { margin: 4px 0 0; color: var(--tx-mut); font-size: 10px; line-height: 1.35; }
 .history-qa-coverage.hidden { display: none; }
 /* Speaker activity is a sidecar timeline, deliberately styled apart from the

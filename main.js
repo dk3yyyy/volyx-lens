@@ -62,7 +62,7 @@ const { detectQuestion, estimateQuestionConfidence } = require('./src/question-d
 const { createAutoAssistPolicy } = require('./src/auto-assist');
 const { planMeetingRecap, transcriptText } = require('./src/meeting-recap');
 const { meetingFilename, formatMeetingRecord, resolveTurns } = require('./src/meeting-notes');
-const { MEETING_QA_SYSTEM, MAX_QUESTION_CHARACTERS, selectExcerpts, buildMeetingQuestionPrompt } = require('./src/meeting-qa');
+const { DEFAULT_MAX_CHARS, MEETING_QA_SYSTEM, MAX_QUESTION_CHARACTERS, selectExcerpts, buildMeetingQuestionPrompt } = require('./src/meeting-qa');
 const { planCleanBatches, buildCleanPrompt, parseCleanBatch, cleanedTextsFrom, CLEAN_SYSTEM_PROMPT } = require('./src/transcript-cleanup');
 const { buildSttVocab, buildSttTermList } = require('./src/transcript-hygiene');
 const { parseNotes } = require('./src/notes');
@@ -3752,6 +3752,14 @@ function abortActiveHistoryJob() {
   return true;
 }
 
+function abortActiveAskJob() {
+  const job = activeHistoryJob;
+  if (!job || job.kind !== 'ask') return false;
+  activeHistoryJob = null;
+  if (!job.controller.signal.aborted) job.controller.abort();
+  return true;
+}
+
 function historyJobBusyMessage() {
   if (!activeHistoryJob) return '';
   if (activeHistoryJob.kind === 'clean') return 'A transcript cleanup is already running. Wait for it to finish.';
@@ -3882,7 +3890,11 @@ async function askMeetingRecord(id, options = {}) {
   if (state.busy) return { ok: false, code: 'answer_active', message: 'Wait for the active answer to finish before asking about a saved meeting.' };
   if (activeHistoryJob) return { ok: false, code: 'history_busy', message: historyJobBusyMessage() };
   const settings = store.getSettings();
-  const plan = selectExcerpts(resolveTurns(record).turns, question);
+  // The budget covers the excerpts, not the whole request: subtract the
+  // question and the prompt wrapper so a maximal question cannot push the
+  // request past the same ceiling a short meeting is measured against.
+  const excerptBudget = Math.max(500, DEFAULT_MAX_CHARS - question.length - 320);
+  const plan = selectExcerpts(resolveTurns(record).turns, question, { maxChars: excerptBudget });
   if (!plan.excerpts.length) {
     return { ok: false, code: 'no_transcript', message: 'This meeting has no transcript text to answer from.' };
   }
@@ -4819,6 +4831,7 @@ handleTrusted('history:backup-all', () => backupAllMeetings());
 handleTrusted('history:restore-all', () => restoreAllMeetings());
 handleTrusted('history:recap', (_event, payload) => recapMeetingRecord(payload && payload.id, { confirmed: Boolean(payload && payload.confirmed) }));
 handleTrusted('history:ask', (_event, payload) => askMeetingRecord(payload && payload.id, { question: payload && payload.question }));
+handleTrusted('history:abort-ask', () => ({ aborted: abortActiveAskJob() }));
 handleTrusted('history:clean', (_event, payload) => cleanMeetingTranscript(payload && payload.id, { confirmed: Boolean(payload && payload.confirmed) }));
 handleTrusted('history:participant', (_event, payload) => {
   const result = meetingStore.updateParticipant(String(payload && payload.id || ''), payload && payload.participant);

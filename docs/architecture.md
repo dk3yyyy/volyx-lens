@@ -65,7 +65,7 @@ The preload script (`preload.js`) is the only sanctioned channel between the two
 | Lifecycle | `rendererReady`, `quit`, `relaunch`, `log` |
 | Events | `on(channel, cb)`, a filtered allowlist of 35 IPC channels, including `update:open` and `deeplink:open` |
 
-The bridge exposes 113 members in total: 110 methods plus the `platform`, `audioConfig`, and `initialAccentTheme` values; the table groups the methods by purpose. Credentials are written through `settingsSet` (`apiKeyUpdates`), not a separate call.
+The bridge exposes 114 members in total: 111 methods plus the `platform`, `audioConfig`, and `initialAccentTheme` values; the table groups the methods by purpose. Credentials are written through `settingsSet` (`apiKeyUpdates`), not a separate call.
 
 The `on()` listener uses a strict allowlist of event channels. Any channel not in the allowlist is silently ignored, preventing the renderer from subscribing to unintended IPC traffic.
 

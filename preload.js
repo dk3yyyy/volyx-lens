@@ -84,6 +84,7 @@ contextBridge.exposeInMainWorld('volyxLens', {
   historyRestoreAll: () => ipcRenderer.invoke('history:restore-all'),
   historyRecap: (id, confirmed = false) => ipcRenderer.invoke('history:recap', { id, confirmed }),
   historyAsk: (id, question) => ipcRenderer.invoke('history:ask', { id, question }),
+  historyAbortAsk: () => ipcRenderer.invoke('history:abort-ask'),
   historyClean: (id, confirmed = false) => ipcRenderer.invoke('history:clean', { id, confirmed }),
   historyParticipant: (id, participant) => ipcRenderer.invoke('history:participant', { id, participant }),
   historyDiscardCleaned: (id) => ipcRenderer.invoke('history:discard-cleaned', id),
