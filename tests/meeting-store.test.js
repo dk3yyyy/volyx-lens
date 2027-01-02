@@ -625,6 +625,49 @@ test('updateCleaned rejects unsafe ids and missing records', () => {
   store.clear();
 });
 
+test('meeting update methods refuse non-record JSON without rewriting it', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meeting-store-'));
+  let writes = 0;
+  const fsImpl = {
+    ...fs,
+    writeFileSync: (...args) => { writes += 1; return fs.writeFileSync(...args); },
+    renameSync: (...args) => { writes += 1; return fs.renameSync(...args); },
+  };
+  const store = createMeetingStore({ dir, fsImpl });
+  const corruptInputs = [
+    '[]',
+    '[{"turns":[]}]',
+    '{"version":1}',
+    '{"turns":{}}',
+    '{"turns":"not-an-array"}',
+    '"not a record"',
+    'null',
+  ];
+  for (const [index, content] of corruptInputs.entries()) {
+    const id = `corrupt-${index}`;
+    const target = path.join(dir, `${id}.json`);
+    fs.writeFileSync(target, content);
+    writes = 0;
+    const results = [
+      store.updateParticipant(id, 'Alex'),
+      store.updateNotes(id, { summary: 'S', keyPoints: [], decisions: [], actionItems: [], followUp: [] }),
+      store.updateCleaned(id, { texts: ['Hello, world.'] }),
+      store.clearCleaned(id),
+    ];
+    for (const result of results) {
+      assert.equal(result.updated, false, `${content} must not report success`);
+      assert.equal(result.reason, 'not_found');
+    }
+    assert.equal(fs.readFileSync(target, 'utf8'), content, 'the corrupt file is left byte-identical');
+    assert.equal(writes, 0, 'no write or rename is attempted for a corrupt record');
+  }
+
+  assert.equal(store.updateNotes('does-not-exist', { summary: 'S' }).reason, 'not_found');
+  assert.equal(store.updateParticipant('../escape', 'Alex').reason, 'invalid_id');
+  assert.equal(store.clearCleaned('../escape').reason, 'invalid_id');
+  store.clear();
+});
+
 test('list() reports hasCleaned and notes and cleaned copies coexist', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meeting-store-'));
   const store = createMeetingStore({ dir });
