@@ -32,11 +32,15 @@ function createShortcutRegistry({ globalShortcut, platform, definitions, onRegis
   const overrides = new Map();
 
   function currentAccelerator(entry) {
-    return overrides.get(entry.id) || entry.accelerator;
+    if (overrides.has(entry.id)) return overrides.get(entry.id);
+    // A default suppressed at startup lost its key to a saved binding for
+    // another action; it stays unbound until that key is free again.
+    return entry.suppressed ? null : entry.accelerator;
   }
 
   function isRegistered(entry) {
     const accel = currentAccelerator(entry);
+    if (!accel) return false;
     if (attempts.get(entry.id) !== true) return false;
     try { return globalShortcut.isRegistered(accel) === true; }
     catch { return false; }
@@ -45,6 +49,22 @@ function createShortcutRegistry({ globalShortcut, platform, definitions, onRegis
   function status() {
     return entries.map((entry) => {
       const accelerator = currentAccelerator(entry);
+      if (!accelerator) {
+        const target = canonicalAcceleratorFor(entry.accelerator, platform);
+        const owner = entries.find((other) => other.id !== entry.id
+          && canonicalAcceleratorFor(currentAccelerator(other), platform) === target);
+        return {
+          id: entry.id,
+          accelerator: null,
+          displayAccelerator: '—',
+          feature: entry.feature,
+          fallback: entry.fallback,
+          registered: false,
+          message: `Unavailable — its default key is in use by ${owner ? owner.feature : 'another shortcut'}.`,
+          isCustom: false,
+          suppressedDefault: true,
+        };
+      }
       const registered = isRegistered(entry);
       return {
         id: entry.id,
@@ -57,13 +77,27 @@ function createShortcutRegistry({ globalShortcut, platform, definitions, onRegis
         registered,
         message: registered ? 'Registered' : 'Unavailable — the operating system or another application may own this shortcut.',
         isCustom: overrides.has(entry.id),
+        suppressedDefault: false,
       };
     });
   }
 
   function register() {
     for (const entry of entries) {
+      // A saved binding may have moved away from a key it used to hold. Once
+      // nothing owns it, a suppressed default can come back on retry/restart.
+      if (entry.suppressed && !overrides.has(entry.id)) {
+        const target = canonicalAcceleratorFor(entry.accelerator, platform);
+        const blocked = entries.some((other) => other.id !== entry.id
+          && canonicalAcceleratorFor(currentAccelerator(other), platform) === target);
+        if (!blocked) entry.suppressed = false;
+      }
       const accelerator = currentAccelerator(entry);
+      if (!accelerator) {
+        attempts.set(entry.id, false);
+        if (typeof onUnregister === 'function') onUnregister(entry);
+        continue;
+      }
       if (isRegistered(entry)) continue;
       if (attempts.get(entry.id) === true) {
         try { globalShortcut.unregister(accelerator); } catch {}
@@ -102,6 +136,8 @@ function createShortcutRegistry({ globalShortcut, platform, definitions, onRegis
           registered: isRegistered(entry),
         };
       }
+      // The default's key is free again, so the shortcut can restore it.
+      entry.suppressed = false;
       // Release the accelerator that was actually bound. Forgetting to
       // unregister it left a ghost global hotkey after "restore default".
       if (wasRegistered) {
@@ -141,6 +177,9 @@ function createShortcutRegistry({ globalShortcut, platform, definitions, onRegis
       return { ok: false, error: 'That shortcut is unavailable on this system.', accelerator: result.accelerator, conflicts: [], registered: false };
     }
     if (typeof onRegister === 'function') onRegister(entry);
+    // Rebinding the shortcut that owned a suppressed default frees that key;
+    // registering the rest lets the default come back without a restart.
+    register();
     return { ok: true, accelerator: result.accelerator, registered };
   }
 
@@ -150,6 +189,7 @@ function createShortcutRegistry({ globalShortcut, platform, definitions, onRegis
         try { globalShortcut.unregister(currentAccelerator(entry)); } catch {}
       }
       overrides.delete(entry.id);
+      entry.suppressed = false;
       attempts.set(entry.id, false);
     }
     return register();
@@ -163,8 +203,10 @@ function createShortcutRegistry({ globalShortcut, platform, definitions, onRegis
   // Startup uses this before register(): a custom key temporarily owned by
   // another application stays the user's saved binding and retries keep trying
   // it, instead of silently reverting to the default.
-  function loadOverrides(patch = {}) {
+  function loadOverrides(patch = {}, { suppressedDefaults = [] } = {}) {
+    const suppressed = new Set(suppressedDefaults);
     for (const entry of entries) {
+      entry.suppressed = suppressed.has(entry.id);
       const accelerator = patch[entry.id];
       if (typeof accelerator === 'string' && accelerator.trim()) overrides.set(entry.id, accelerator);
       else overrides.delete(entry.id);

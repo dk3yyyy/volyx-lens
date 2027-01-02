@@ -259,3 +259,38 @@ test('a shortcut freed by another override validates against current bindings', 
   });
   assert.equal(stale.ok, false, 'the old default would still block it');
 });
+
+test('the shipped default shortcuts do not collide with reserved system shortcuts', () => {
+  const { DEFAULT_SHORTCUT_DEFS } = require('../src/shortcut-defaults');
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    assert.deepEqual(findConflicts(DEFAULT_SHORTCUT_DEFS, platform), [], `no defaults conflict on ${platform}`);
+    for (const def of DEFAULT_SHORTCUT_DEFS) {
+      assert.equal(isReservedAccelerator(def.accelerator, platform), false, `${def.id} is not reserved on ${platform}`);
+    }
+  }
+});
+
+test('a saved binding wins over a newly introduced default on load', () => {
+  const { DEFAULT_SHORTCUT_DEFS } = require('../src/shortcut-defaults');
+  // Before this release Solve defaulted to Cmd/Ctrl+H, so Save could hold the
+  // new default key. Upgrading must not silently give that key to Solve.
+  const saved = { quit: 'CommandOrControl+Shift+H' };
+  const loaded = sanitizeShortcutsPatch({
+    patch: saved,
+    defaultDefinitions: DEFAULT_SHORTCUT_DEFS,
+    platform: 'win32',
+    preferOverrides: true,
+  });
+  assert.deepEqual(loaded.valid, saved);
+  assert.deepEqual(loaded.invalid, []);
+  assert.deepEqual(loaded.suppressedDefaults, ['solve'], 'the conflicting new default yields');
+
+  // An explicit in-app remap still cannot steal another shortcut's default.
+  const interactive = sanitizeShortcutsPatch({
+    patch: saved,
+    defaultDefinitions: DEFAULT_SHORTCUT_DEFS,
+    platform: 'win32',
+  });
+  assert.deepEqual(interactive.valid, {});
+  assert.equal(interactive.invalid[0].id, 'quit');
+});

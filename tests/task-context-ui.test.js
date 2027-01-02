@@ -14,10 +14,11 @@ const imageFingerprint = fs.readFileSync(path.join(root, 'src', 'image-fingerpri
 const textIndex = fs.readFileSync(path.join(root, 'src', 'text-index.js'), 'utf8');
 
 test('Task Context capture is explicit, local, memory-bounded, and makes no AI request', () => {
+  const { DEFAULT_SHORTCUT_DEFS } = require('../src/shortcut-defaults');
   assert.match(main, /captureTaskContextScreen\(\)/);
   assert.match(main, /captureScreenshot\(\{ maxWidth: 1920, format: 'jpeg', quality: 80, displayId: activeDisplayId\(\) \}\)/);
   assert.match(main, /No AI request was made/);
-  assert.match(main, /CommandOrControl\+Shift\+C/);
+  assert.equal(DEFAULT_SHORTCUT_DEFS.find((def) => def.id === 'task-context').accelerator, 'CommandOrControl+Shift+C');
   assert.match(main, /const generation = taskContextGeneration[\s\S]*generation !== taskContextGeneration/);
   assert.match(main, /function clearTaskContext\(\) \{\n\s*taskContextGeneration \+= 1/);
   const captureFunction = main.slice(main.indexOf('async function captureTaskContextScreen'), main.indexOf('function clearTaskContext'));

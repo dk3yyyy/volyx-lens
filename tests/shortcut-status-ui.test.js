@@ -34,10 +34,15 @@ test('shortcut fallbacks preserve Assist, Solve, Add screen, and emergency quit 
   assert.match(renderer, /else if \(action === 'solve'\) runMode\('leetcode', ''\)/);
   assert.match(renderer, /else if \(action === 'task-context'\) await captureTaskContext\(\)/);
   assert.match(renderer, /if \(action === 'quit'\) \{ volyxLens\.quit\(\); return; \}/);
-  assert.match(main, /id: 'assist',[^\n]*accelerator: 'CommandOrControl\+Return'/);
-  assert.match(main, /id: 'solve',[^\n]*accelerator: 'CommandOrControl\+H'/);
-  assert.match(main, /id: 'task-context',[^\n]*accelerator: 'CommandOrControl\+Shift\+C'/);
-  assert.match(main, /id: 'quit',[^\n]*accelerator: 'CommandOrControl\+Shift\+X'/);
+  assert.match(main, /const \{ DEFAULT_SHORTCUT_DEFS \} = require\('\.\/src\/shortcut-defaults'\)/);
+  const { DEFAULT_SHORTCUT_DEFS } = require('../src/shortcut-defaults');
+  const byId = Object.fromEntries(DEFAULT_SHORTCUT_DEFS.map((def) => [def.id, def.accelerator]));
+  assert.deepEqual(byId, {
+    assist: 'CommandOrControl+Return',
+    solve: 'CommandOrControl+Shift+H',
+    'task-context': 'CommandOrControl+Shift+C',
+    quit: 'CommandOrControl+Shift+X',
+  });
 });
 
 test('closing Settings cancels an armed rebind, including one waiting on validation', () => {
@@ -55,7 +60,8 @@ test('closing Settings cancels an armed rebind, including one waiting on validat
 });
 
 test('saved shortcut overrides are loaded without rollback and validated against current bindings', () => {
-  assert.match(main, /shortcutRegistry\.loadOverrides\(valid\.valid\)/);
+  assert.match(main, /shortcutRegistry\.loadOverrides\(valid\.valid, \{ suppressedDefaults: valid\.suppressedDefaults \}\)/);
+  assert.match(main, /preferOverrides: true/);
   assert.match(main, /definitions: shortcutRegistry\.currentDefinitions\(\)/);
 });
 
