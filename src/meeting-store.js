@@ -362,6 +362,9 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
       const mergedTurns = [...turns]
         .sort((left, right) => (Number.isFinite(left.ts) ? left.ts : Infinity) - (Number.isFinite(right.ts) ? right.ts : Infinity))
         .slice(-MAX_RECORD_TURNS);
+      // Never replace a saved transcript with nothing: an empty list is a
+      // metadata/suppressed-only update, not a reason to erase the meeting.
+      if (!mergedTurns.length) return { saved: false, reason: 'empty', id };
       const nextSuppressed = Array.isArray(suppressedYouSegments)
         ? normalizeSuppressedYouSegments(suppressedYouSegments)
         : normalizeSuppressedYouSegments(existing.suppressedYouSegments);
@@ -421,7 +424,12 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
     }
     if (recordId) {
       try {
-        const appended = appendToRecord(recordId, normalized, { endedAt, meeting, suppressedYouSegments: normalizedSuppressed, replaceAllTurns });
+        const appended = appendToRecord(recordId, normalized, {
+          endedAt,
+          meeting,
+          suppressedYouSegments: normalizedSuppressed,
+          replaceAllTurns: replaceAllTurns && normalized.length > 0,
+        });
         if (appended) {
           if (appended.saved) lastSavedFingerprint = fp;
           return appended;

@@ -988,3 +988,24 @@ test('a restore after resuming rewrites extended speech without repeating its sa
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('an empty replaceAllTurns finalize never wipes an existing transcript', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meeting-store-'));
+  const store = createMeetingStore({ dir });
+  try {
+    const saved = store.finalize({
+      turns: [{ id: 1, channel: 'you', text: 'Keep this transcript.', ts: 1000 }],
+      enabled: true,
+    });
+    const result = store.finalize({
+      recordId: saved.id,
+      replaceAllTurns: true,
+      turns: [],
+      enabled: true,
+    });
+    assert.equal(result.saved, false);
+    assert.deepEqual(store.get(saved.id).turns.map((turn) => turn.text), ['Keep this transcript.']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
