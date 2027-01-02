@@ -30,6 +30,48 @@ test('configured fallback becomes initial provider when the default is unavailab
   assert.match(selected.reason, /key missing/);
 });
 
+test('an unusable primary surfaces its own configuration error instead of a generic message', () => {
+  const route = createResponseRoute(
+    { provider: 'groq', fallbackProvider: '' },
+    fakeFactory({ groq: { ready: false, supportsVision: false, configurationError: 'Groq API key is required.' } })
+  );
+  const selected = chooseInitialProvider(route);
+  assert.equal(selected.llm, null);
+  assert.equal(selected.usedFallback, false);
+  assert.equal(selected.reason, 'Groq API key is required.');
+});
+
+test('the primary configuration error is preferred when the fallback is also unusable', () => {
+  const route = createResponseRoute(
+    { provider: 'groq', fallbackProvider: 'gemini' },
+    fakeFactory({
+      groq: { ready: false, configurationError: 'Groq API key is required.' },
+      gemini: { ready: false, configurationError: 'Gemini API key is required.' },
+    })
+  );
+  assert.equal(chooseInitialProvider(route).reason, 'Groq API key is required.');
+  assert.equal(chooseInitialProvider(route, { requiresVision: true }).reason, 'Groq API key is required.');
+});
+
+test('the vision-specific and generic reasons remain for compatible-primary failures', () => {
+  const textOnly = createResponseRoute(
+    { provider: 'groq', fallbackProvider: 'gemini' },
+    fakeFactory({
+      groq: { ready: true, supportsVision: false },
+      gemini: { ready: false, supportsVision: false, configurationError: 'Gemini API key is required.' },
+    })
+  );
+  const visionSelected = chooseInitialProvider(textOnly, { requiresVision: true });
+  assert.equal(visionSelected.llm, null);
+  assert.equal(visionSelected.reason, 'No vision-capable provider is configured.');
+
+  const unexplained = createResponseRoute(
+    { provider: 'openai', fallbackProvider: '' },
+    fakeFactory({ openai: { ready: false } })
+  );
+  assert.equal(chooseInitialProvider(unexplained).reason, 'No compatible provider is configured.');
+});
+
 test('fallback retries only when the default fails before emitting text', async () => {
   const tokens = [];
   let fallbackNotice = null;

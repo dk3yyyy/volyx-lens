@@ -21,9 +21,16 @@ function chooseInitialProvider(route, { requiresVision = false } = {}) {
       reason: route.primary.ready ? 'The default provider cannot satisfy this request.' : route.primary.configurationError,
     };
   }
-  const reason = requiresVision
+  // When the primary itself is not configured, its specific error (missing
+  // key, bad endpoint, missing model) is more actionable than a generic
+  // "no provider" message. Keep the vision-specific wording only when the
+  // primary is ready but cannot satisfy the request.
+  const primaryConfigurationError = !route.primary.ready && typeof route.primary.configurationError === 'string'
+    ? route.primary.configurationError.trim()
+    : '';
+  const reason = primaryConfigurationError || (requiresVision
     ? 'No vision-capable provider is configured.'
-    : 'No compatible provider is configured.';
+    : 'No compatible provider is configured.');
   return { llm: null, fallback: null, usedFallback: false, reason };
 }
 
