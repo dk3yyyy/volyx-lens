@@ -83,6 +83,8 @@ contextBridge.exposeInMainWorld('volyxLens', {
   historyBackupAll: () => ipcRenderer.invoke('history:backup-all'),
   historyRestoreAll: () => ipcRenderer.invoke('history:restore-all'),
   historyRecap: (id, confirmed = false) => ipcRenderer.invoke('history:recap', { id, confirmed }),
+  historyAsk: (id, question) => ipcRenderer.invoke('history:ask', { id, question }),
+  historyAbortAsk: () => ipcRenderer.invoke('history:abort-ask'),
   historyClean: (id, confirmed = false) => ipcRenderer.invoke('history:clean', { id, confirmed }),
   historyParticipant: (id, participant) => ipcRenderer.invoke('history:participant', { id, participant }),
   historyDiscardCleaned: (id) => ipcRenderer.invoke('history:discard-cleaned', id),
@@ -122,7 +124,7 @@ contextBridge.exposeInMainWorld('volyxLens', {
   relaunch: () => ipcRenderer.send('app:relaunch'),
   log: (msg) => ipcRenderer.send('log', msg),
   on: (channel, cb) => {
-    const allowed = ['audio:level', 'capture:state', 'session:cleared', 'task-context:state', 'slide-tracking:state', 'transcript:cleared', 'transcript:update', 'transcript:remove', 'transcript:suppressed', 'question:detected', 'question:clear', 'llm:start', 'llm:provider', 'llm:token', 'llm:done', 'llm:error', 'llm:canceled', 'llm:confirm-task-context', 'status', 'transcript', 'transcript:partial', 'transcript:gap', 'transcription:state', 'speech:model-progress', 'speech:diarizer-progress', 'update:state', 'update:open', 'deeplink:open', 'window:dock-state', 'history:changed', 'history:recap-token', 'history:clean-progress', 'meeting:detected', 'meeting:cleared'];
+    const allowed = ['audio:level', 'capture:state', 'session:cleared', 'task-context:state', 'slide-tracking:state', 'transcript:cleared', 'transcript:update', 'transcript:remove', 'transcript:suppressed', 'question:detected', 'question:clear', 'llm:start', 'llm:provider', 'llm:token', 'llm:done', 'llm:error', 'llm:canceled', 'llm:confirm-task-context', 'status', 'transcript', 'transcript:partial', 'transcript:gap', 'transcription:state', 'speech:model-progress', 'speech:diarizer-progress', 'update:state', 'update:open', 'deeplink:open', 'window:dock-state', 'history:changed', 'history:recap-token', 'history:ask-token', 'history:clean-progress', 'meeting:detected', 'meeting:cleared'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, data) => cb(data));
   }

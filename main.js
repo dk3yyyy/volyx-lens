@@ -62,6 +62,7 @@ const { detectQuestion, estimateQuestionConfidence } = require('./src/question-d
 const { createAutoAssistPolicy } = require('./src/auto-assist');
 const { planMeetingRecap, transcriptText } = require('./src/meeting-recap');
 const { meetingFilename, formatMeetingRecord, resolveTurns } = require('./src/meeting-notes');
+const { DEFAULT_MAX_CHARS, MEETING_QA_SYSTEM, MAX_QUESTION_CHARACTERS, selectExcerpts, buildMeetingQuestionPrompt } = require('./src/meeting-qa');
 const { planCleanBatches, buildCleanPrompt, parseCleanBatch, cleanedTextsFrom, CLEAN_SYSTEM_PROMPT } = require('./src/transcript-cleanup');
 const { buildSttVocab, buildSttTermList } = require('./src/transcript-hygiene');
 const { parseNotes } = require('./src/notes');
@@ -3751,11 +3752,19 @@ function abortActiveHistoryJob() {
   return true;
 }
 
+function abortActiveAskJob() {
+  const job = activeHistoryJob;
+  if (!job || job.kind !== 'ask') return false;
+  activeHistoryJob = null;
+  if (!job.controller.signal.aborted) job.controller.abort();
+  return true;
+}
+
 function historyJobBusyMessage() {
   if (!activeHistoryJob) return '';
-  return activeHistoryJob.kind === 'clean'
-    ? 'A transcript cleanup is already running. Wait for it to finish.'
-    : 'Meeting notes are already being generated.';
+  if (activeHistoryJob.kind === 'clean') return 'A transcript cleanup is already running. Wait for it to finish.';
+  if (activeHistoryJob.kind === 'ask') return 'A question about a saved meeting is already being answered. Wait for it to finish.';
+  return 'Meeting notes are already being generated.';
 }
 
 // Retention runs at startup and whenever the setting changes. 0 keeps
@@ -3858,6 +3867,83 @@ async function recapMeetingRecord(id, options = {}) {
     if (controller.signal.aborted) return { ok: false, code: 'canceled' };
     // The recap path used to let raw provider text reach the renderer, which
     // can echo request bodies. Route it through the same sanitizer as answers.
+    return { ok: false, code: 'error', message: sanitizeProviderError(error, {
+      providerLabel: llm.label || settings.provider,
+      timedOut: Boolean(error && error.timedOut),
+    }) };
+  } finally {
+    if (activeHistoryJob === job) activeHistoryJob = null;
+  }
+}
+
+/**
+ * Cited question over one saved meeting. The excerpt selection is local and
+ * bounded; only the selected turns and the question reach the provider. Like
+ * notes, the answer is not written into the record, and the job shares
+ * activeHistoryJob so a delete, history-off, or second job cancels it.
+ */
+async function askMeetingRecord(id, options = {}) {
+  const record = meetingStore.get(String(id || ''));
+  if (!record) throw new Error('That meeting record is no longer available.');
+  const question = String((options && options.question) || '').trim().slice(0, MAX_QUESTION_CHARACTERS);
+  if (!question) return { ok: false, code: 'invalid_question', message: 'Type a question about this meeting first.' };
+  if (state.busy) return { ok: false, code: 'answer_active', message: 'Wait for the active answer to finish before asking about a saved meeting.' };
+  if (activeHistoryJob) return { ok: false, code: 'history_busy', message: historyJobBusyMessage() };
+  const settings = store.getSettings();
+  // The budget covers the excerpts, not the whole request: subtract the
+  // question and the prompt wrapper so a maximal question cannot push the
+  // request past the same ceiling a short meeting is measured against.
+  const excerptBudget = Math.max(500, DEFAULT_MAX_CHARS - question.length - 320);
+  const plan = selectExcerpts(resolveTurns(record).turns, question, { maxChars: excerptBudget });
+  if (!plan.excerpts.length) {
+    return { ok: false, code: 'no_transcript', message: 'This meeting has no transcript text to answer from.' };
+  }
+  const route = createResponseRoute(settings);
+  const selection = chooseInitialProvider(route, { requiresVision: false });
+  const llm = selection.llm;
+  if (!llm) return { ok: false, code: 'not_configured', message: selection.reason || 'No compatible provider is configured.' };
+  if (!llm.ready) {
+    return { ok: false, code: 'not_configured', message: llm.configurationError || ('Configure ' + settings.provider + ' in Settings to ask about a saved meeting.') };
+  }
+  const controller = new AbortController();
+  const job = { kind: 'ask', id: record.id, controller };
+  activeHistoryJob = job;
+  const isCurrent = () => activeHistoryJob === job;
+  try {
+    const system = `${MEETING_QA_SYSTEM}\n\n${SOURCE_UNCERTAINTY_RULE}\n\n${UNTRUSTED_INPUT_RULE}\n\n${PLAIN_TEXT_OUTPUT_RULE}`;
+    const prompt = buildMeetingQuestionPrompt({ question, turns: plan.excerpts });
+    const fullAnswer = await streamWithFallback({
+      llm,
+      fallback: selection.fallback,
+      perAttemptTimeoutMs: FEATURE_REQUEST_TIMEOUT_MS,
+      params: {
+        system,
+        turns: [{ role: 'user', text: prompt }],
+        imageDataUrl: null,
+        signal: controller.signal,
+        onToken: (token) => {
+          if (!isCurrent()) return;
+          send('history:ask-token', { id: record.id, text: token });
+        },
+      },
+      onFallback: ({ from, to, reason }) => {
+        if (!isCurrent()) return;
+        send('status', { message: fallbackNotice(from, to, reason, 'the meeting answer') });
+        send('llm:provider', { label: to.label, fallback: true });
+      },
+    });
+    if (!isCurrent()) return { ok: false, code: 'canceled' };
+    return {
+      ok: true,
+      id: record.id,
+      text: normalizeAnswerText(fullAnswer),
+      coverage: plan.coverage,
+      truncated: plan.truncated,
+      sourceCount: plan.selectedTurns,
+      totalTurns: plan.totalTurns,
+    };
+  } catch (error) {
+    if (controller.signal.aborted) return { ok: false, code: 'canceled' };
     return { ok: false, code: 'error', message: sanitizeProviderError(error, {
       providerLabel: llm.label || settings.provider,
       timedOut: Boolean(error && error.timedOut),
@@ -4744,6 +4830,8 @@ handleTrusted('history:export', (_event, payload) => exportMeetingRecord(payload
 handleTrusted('history:backup-all', () => backupAllMeetings());
 handleTrusted('history:restore-all', () => restoreAllMeetings());
 handleTrusted('history:recap', (_event, payload) => recapMeetingRecord(payload && payload.id, { confirmed: Boolean(payload && payload.confirmed) }));
+handleTrusted('history:ask', (_event, payload) => askMeetingRecord(payload && payload.id, { question: payload && payload.question }));
+handleTrusted('history:abort-ask', () => ({ aborted: abortActiveAskJob() }));
 handleTrusted('history:clean', (_event, payload) => cleanMeetingTranscript(payload && payload.id, { confirmed: Boolean(payload && payload.confirmed) }));
 handleTrusted('history:participant', (_event, payload) => {
   const result = meetingStore.updateParticipant(String(payload && payload.id || ''), payload && payload.participant);

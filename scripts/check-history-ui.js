@@ -161,13 +161,15 @@ let memories = [
   memoryEntry('memory-b', 'Saved memory B.', 1_700_000_090_000),
 ];
 let nextMemoryFailure = '';
-const calls = { participant: [], discard: [], deleteMany: [], deleteOne: [], backup: [], restore: [], undo: [], restoreTrash: 0, menu: [], clipboard: [], memoryList: 0, memoryEnable: [], memoryUpdate: [], memoryRemove: [], export: [], restoreSuppressed: [], slideSetEnabled: [] };
+const calls = { participant: [], discard: [], deleteMany: [], deleteOne: [], backup: [], restore: [], undo: [], restoreTrash: 0, menu: [], clipboard: [], memoryList: 0, memoryEnable: [], memoryUpdate: [], memoryRemove: [], export: [], ask: [], abortAsk: 0, restoreSuppressed: [], slideSetEnabled: [] };
 
 let deletedRecords = [];
 
 // When set, history:recap answers only when the test resolves it, so the test
 // can move the pane to another meeting while the request is still pending.
 let deferredRecap = null;
+// When set, history:ask stays pending so the test can leave the pane mid-request.
+let deferredAsk = null;
 
 function listedRecords() {
   return records.map((record) => ({
@@ -332,6 +334,30 @@ ipcMain.handle('history:recap', (_event, payload) => {
     return new Promise((resolve) => { deferredRecap.resolve = resolve; });
   }
   return { ok: false, code: 'error', message: 'not used in this harness' };
+});
+ipcMain.handle('history:abort-ask', () => {
+  calls.abortAsk += 1;
+  if (deferredAsk && deferredAsk.resolve) {
+    deferredAsk.resolve({ ok: false, code: 'canceled' });
+    deferredAsk = null;
+  }
+  return { aborted: true };
+});
+ipcMain.handle('history:ask', (_event, payload) => {
+  calls.ask.push(payload);
+  if (deferredAsk && deferredAsk.id === payload.id) {
+    return new Promise((resolve) => { deferredAsk.resolve = resolve; });
+  }
+  const record = records.find((entry) => entry.id === payload.id);
+  const cited = record && record.turns[1] ? record.turns[1] : null;
+  const ts = cited ? cited.ts : null;
+  const date = new Date(ts);
+  const pad = (value) => String(value).padStart(2, '0');
+  const clock = Number.isFinite(ts)
+    ? `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+    : '00:00:00';
+  if (win) win.webContents.send('history:ask-token', { id: payload.id, text: 'The plan is on track <img src=x onerror=alert(1)> ' });
+  return { ok: true, id: payload.id, text: `The plan is on track <img src=x onerror=alert(1)> [${clock} #2 Them].`, coverage: 'excerpts', truncated: true, sourceCount: 1, totalTurns: 3 };
 });
 ipcMain.handle('history:export', (_event, payload) => {
   calls.export.push(payload);
@@ -684,8 +710,55 @@ app.whenReady().then(async () => {
   assert.equal(processedView.label, 'Processed');
   assert.match(processedView.firstText, /roadmap/, 'the processed view shows the saved deterministic wording');
 
-  await run(win, "document.querySelector('#meeting-view-toggle').click()");
-  await waitFor(win, "document.querySelector('#meeting-view-toggle').textContent === 'Changes'", 'the changes view to render');
+  // Ask this meeting: the question reaches the main process for the open
+  // meeting, the answer streams in, and a bracketed timestamp is a button that
+  // targets the matching turn rather than markup the model styled.
+  await run(win, `(() => {
+    const input = document.querySelector('#meeting-qa-input');
+    input.value = 'What is the plan?';
+    document.querySelector('#meeting-qa-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  })()`);
+  await waitForHost(() => calls.ask.length === 1, 'the meeting question to reach the main process');
+  assert.equal(calls.ask[0].id, 'meeting-a');
+  assert.equal(calls.ask[0].question, 'What is the plan?');
+  await waitFor(win, "document.querySelector('#meeting-qa-output .citation-chip') !== null", 'the answer with its citation');
+  const qaState = await run(win, `(() => {
+    const out = document.querySelector('#meeting-qa-output');
+    const chip = out.querySelector('.citation-chip');
+    chip.click();
+    const target = document.querySelector('#meeting-history-turns .history-turn.citation-target');
+    return {
+      hidden: out.classList.contains('hidden'),
+      text: out.textContent,
+      chip: chip.textContent,
+      chips: out.querySelectorAll('.citation-chip').length,
+      markupNodes: out.querySelectorAll('img, script, a').length,
+      targetIndex: target ? [...document.querySelectorAll('#meeting-history-turns .history-turn')].indexOf(target) : -1,
+      coverage: document.querySelector('#meeting-qa-coverage').textContent,
+      coverageHidden: document.querySelector('#meeting-qa-coverage').classList.contains('hidden'),
+      inputDisabled: document.querySelector('#meeting-qa-input').disabled,
+      inputValue: document.querySelector('#meeting-qa-input').value,
+    };
+  })()`);
+  assert.equal(qaState.hidden, false);
+  assert.match(qaState.text, /The plan is on track <img src=x onerror=alert\(1\)>/);
+  assert.match(qaState.text, /<img src=x onerror=alert\(1\)>/, 'HTML-shaped model output stays visible as literal text');
+  assert.match(qaState.chip, /^\d{2}:\d{2}:\d{2}$/);
+  assert.equal(qaState.chips, 1);
+  assert.equal(qaState.markupNodes, 0, 'the answer is built from text nodes and buttons only');
+  assert.equal(qaState.targetIndex, 1, 'the second-turn citation targets the second turn, not the first');
+  assert.match(qaState.coverage, /Sent 1 of 3 turns, selected locally/);
+  assert.equal(qaState.coverageHidden, false);
+  assert.equal(qaState.inputDisabled, false);
+  assert.equal(qaState.inputValue, 'What is the plan?', 'the question stays so it can be edited or resent');
+
+  await run(win, `(() => {
+    const toggle = document.querySelector('#meeting-view-toggle');
+    let guard = 0;
+    while (toggle.textContent !== 'Changes' && guard < 6) { toggle.click(); guard += 1; }
+  })()`);
+  await waitFor(win, "document.querySelector('#meeting-view-toggle').textContent === 'Changes'", 'Changes view for the citation check');
+
   const changesView = await run(win, `({
     label: document.querySelector('#meeting-view-toggle').textContent,
     rows: document.querySelectorAll('#meeting-history-turns .history-turn').length,
@@ -698,6 +771,45 @@ app.whenReady().then(async () => {
   assert.match(changesView.before, /road map/);
   assert.match(changesView.after, /roadmap/);
   assert.match(changesView.summary, /punctuation or capitalisation on 2 turns/);
+
+  // In Changes view the rows are a subset of the transcript; a citation must
+  // still land on the right turn, so the pane returns to a full view first.
+  await run(win, "document.querySelector('#meeting-qa-output .citation-chip').click()");
+  await waitFor(win, "document.querySelector('#meeting-view-toggle').textContent !== 'Changes'", 'the pane to leave Changes view for a citation');
+  const citationFromChanges = await run(win, `(() => {
+    const rows = [...document.querySelectorAll('#meeting-history-turns .history-turn')];
+    const target = document.querySelector('#meeting-history-turns .history-turn.citation-target');
+    return { rows: rows.length, targetIndex: target ? rows.indexOf(target) : -1 };
+  })()`);
+  assert.equal(citationFromChanges.rows, 3, 'the full transcript is visible again');
+  assert.equal(citationFromChanges.targetIndex, 1, 'the citation from Changes view reaches the second turn');
+  await run(win, `(() => {
+    const toggle = document.querySelector('#meeting-view-toggle');
+    let guard = 0;
+    while (toggle.textContent !== 'Changes' && guard < 6) { toggle.click(); guard += 1; }
+  })()`);
+  await waitFor(win, "document.querySelector('#meeting-view-toggle').textContent === 'Changes'", 'Changes view restored for later checks');
+
+  // Leaving the pane mid-question cancels the provider request in the main
+  // process instead of letting it run unseen and block other history jobs.
+  deferredAsk = { id: 'meeting-a' };
+  await run(win, `(() => {
+    document.querySelector('#meeting-qa-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  })()`);
+  await waitForHost(() => calls.ask.length === 2, 'a second, held question');
+  await run(win, "document.querySelector('#meeting-history-back').click()");
+  await waitForHost(() => calls.abortAsk === 1, 'the ask to be aborted when the pane closes');
+  await waitFor(win, "document.querySelector('#meeting-history-detail').classList.contains('hidden')", 'the pane to close while the ask was pending');
+  deferredAsk = null;
+  await run(win, "document.querySelector('#meeting-history-list .history-entry[data-meeting-id=\"meeting-a\"] .history-entry-open').click()");
+  await waitFor(win, "!document.querySelector('#meeting-history-detail').classList.contains('hidden')", 'the meeting reopened after the aborted ask');
+  await run(win, `(() => {
+    const toggle = document.querySelector('#meeting-view-toggle');
+    let guard = 0;
+    while (toggle.textContent !== 'Changes' && guard < 6) { toggle.click(); guard += 1; }
+  })()`);
+  await waitFor(win, "document.querySelector('#meeting-view-toggle').textContent === 'Changes'", 'Changes view restored after the reopened meeting');
+
 
   // Naming the other speaker updates the transcript and is persisted.
   await run(win, `
