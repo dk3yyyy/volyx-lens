@@ -2516,7 +2516,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       }
       list.appendChild(row);
       for (const entry of suppressedTranscript) {
-        if (entry.duplicateOf !== turn.id) continue;
+        if (entry.duplicateOf === null || entry.duplicateOf === undefined || entry.duplicateOf !== turn.id) continue;
         list.appendChild(createSuppressedTranscriptMarker(entry));
       }
     }
@@ -2576,11 +2576,21 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     partialTranscript[channel] = null;
     const suppressed = normalizeSuppressedTranscript(event, suppressedTranscript.length);
     if (suppressed) {
-      const duplicate = suppressedTranscript.some((entry) => (
+      const duplicateIndex = suppressedTranscript.findIndex((entry) => (
         suppressed.id ? entry.id === suppressed.id : entry.restoreIndex === suppressed.restoreIndex
           && entry.ts === suppressed.ts && entry.text === suppressed.text
       ));
-      if (!duplicate) suppressedTranscript.push(suppressed);
+      if (duplicateIndex === -1) suppressedTranscript.push(suppressed);
+      else {
+        // A late duplicate event can correct duplicateOf for an entry that was
+        // first sent before the linked turn had an id. Merge rather than drop it.
+        const previous = suppressedTranscript[duplicateIndex];
+        suppressedTranscript[duplicateIndex] = {
+          ...previous,
+          ...suppressed,
+          duplicateOf: suppressed.duplicateOf == null ? previous.duplicateOf : suppressed.duplicateOf,
+        };
+      }
       if (suppressedTranscript.length > 200) suppressedTranscript = suppressedTranscript.slice(-200);
     }
     renderTranscriptWorkspace();
