@@ -100,6 +100,19 @@ test('a tiny budget clips the label and text to fit', () => {
   assert.ok(formatExcerpts(selected.excerpts).length <= 60, 'the whole excerpt line fits the budget');
 });
 
+test('the oversized fallback clips the matching turn, not its chunk opening', () => {
+  const turns = [
+    { channel: 'you', ts: clock(9, 0, 0), text: 'alpha '.repeat(30) },
+    { channel: 'them', ts: clock(9, 0, 1), text: 'zephyr '.repeat(30) },
+  ];
+  const selected = selectExcerpts(turns, 'zephyr', { maxChars: 100 });
+  assert.equal(selected.excerpts.length, 1);
+  assert.equal(selected.excerpts[0].ordinal, 2, 'the matching turn is kept');
+  assert.match(selected.excerpts[0].text, /zephyr/);
+  assert.doesNotMatch(selected.excerpts[0].text, /alpha/);
+  assert.ok(formatExcerpts(selected.excerpts).length <= 100, 'the clipped matching turn still fits the budget');
+});
+
 test('a question in a non-Latin script finds its turn in a long transcript', () => {
   const turns = meetingTurns(120);
   turns[60] = { channel: 'them', ts: clock(9, 1, 0), text: '今年第四季度的预算是四百万元，负责人是王明。' };

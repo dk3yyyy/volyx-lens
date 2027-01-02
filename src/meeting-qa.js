@@ -166,10 +166,20 @@ function selectExcerpts(turns, question, { maxChars = DEFAULT_MAX_CHARS } = {}) 
   let excerpts = readable.filter((_, index) => chosen.has(index));
   if (!excerpts.length) {
     // A single oversized turn still has to reach the provider clipped rather
-    // than silently returning nothing. Prefer the best-matching chunk and
-    // keep the clip inside maxChars including its own citation label.
+    // than silently returning nothing. Prefer the best-matching turn in the
+    // best-matching chunk and keep the clip inside maxChars including its own
+    // citation label. Taking turns[0] could clip an unrelated opening turn
+    // while dropping the turn that actually matched the question.
     const best = chunks[ranked[0].index];
-    const turn = best.turns[0];
+    let turn = best.turns[0];
+    let bestScore = -1;
+    for (const candidate of best.turns) {
+      const score = chunkScore({ text: candidate.text }, questionTokens);
+      if (score > bestScore) {
+        bestScore = score;
+        turn = candidate;
+      }
+    }
     const prefix = `[${formatClock(turn.ts)} #${turn.ordinal} ${speakerLabel(turn.channel)}] `;
     const room = Math.max(0, maxChars - prefix.length);
     excerpts = [{ ...turn, text: turn.text.slice(0, room) }];
