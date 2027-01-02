@@ -2682,6 +2682,10 @@ function finalizeMeeting(reason = 'capture-stop', opts = {}) {
     // these turns can be retried or restored, and flush the draft now before a
     // new-session/quit reset can drop the in-memory transcript.
     persistMeetingRecovery({ immediate: true });
+    // A new session still resets the transcript after this returns, so the
+    // next conversation must start a fresh record instead of appending to the
+    // meeting whose save failed.
+    if (reason === 'new-session') activeMeetingRecordId = null;
     return result;
   }
   if (result.saved && result.id) activeMeetingRecordId = result.id;

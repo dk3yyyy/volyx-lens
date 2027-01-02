@@ -417,7 +417,7 @@ test('an unanswered recovery draft survives quitting and starting a session', ()
   assert.match(finalize, /cancelMeetingRecoverySave\(\);\s*meetingRecovery\.clearBestEffort\(\);/);
 });
 
-test('a finalize write failure keeps unsaved turns, the saved boundary, and the recovery draft', () => {
+function createFinalizeCallerHarness() {
   const main = read('main.js');
   const source = main.match(/function finalizeMeeting\(reason = 'capture-stop'[\s\S]*?\n\}/)?.[0] || '';
   assert.ok(source, 'finalizeMeeting source should be discoverable');
@@ -463,15 +463,26 @@ test('a finalize write failure keeps unsaved turns, the saved boundary, and the 
     send: (channel) => { events.push(`send:${channel}`); },
   };
   vm.runInNewContext(`${source}\nthis.finalizeMeeting = finalizeMeeting;`, context);
+  return {
+    context,
+    events,
+    finalizeCalls,
+    unsaved,
+    allowSave: () => { saveWorks = true; },
+  };
+}
 
-  const failed = context.finalizeMeeting('new-session');
+test('a finalize write failure keeps unsaved turns, the saved boundary, and the recovery draft', () => {
+  const { context, events, finalizeCalls, unsaved, allowSave } = createFinalizeCallerHarness();
+
+  const failed = context.finalizeMeeting('capture-stop');
   assert.deepEqual(failed, { saved: false, reason: 'write_failed' });
   assert.equal(finalizeCalls.length, 1);
   assert.deepEqual(finalizeCalls[0].turns, unsaved);
   assert.equal(finalizeCalls[0].replaceAllTurns, true);
   assert.equal(context.finalizedSegmentWatermark, 0, 'a failed save must not advance the finalized boundary');
   assert.equal(context.historyRewriteRequired, true, 'a failed rewrite stays pending');
-  assert.equal(context.activeMeetingRecordId, 'meeting-existing', 'a failed save keeps the record open for retry');
+  assert.equal(context.activeMeetingRecordId, 'meeting-existing', 'a failed stop keeps the record open for retry');
   assert.equal(context.transcriptDroppedTurns, 3, 'loss counters stay until the save succeeds');
   assert.equal(context.transcriptClippedTurns, 2);
   assert.equal(events.includes('advanceWatermark'), false);
@@ -479,16 +490,32 @@ test('a finalize write failure keeps unsaved turns, the saved boundary, and the 
   assert.equal(events.includes('persist:true'), true, 'the recovery draft is flushed immediately');
   assert.equal(events.includes('send:history:changed'), false);
 
-  saveWorks = true;
-  const retried = context.finalizeMeeting('new-session');
+  allowSave();
+  const retried = context.finalizeMeeting('capture-stop');
   assert.deepEqual(retried, { saved: true, id: 'meeting-1', turnCount: 1, pruned: 0 });
   assert.equal(finalizeCalls.length, 2);
   assert.deepEqual(finalizeCalls[1].turns, unsaved, 'the retry still includes the previously unsaved turns');
   assert.equal(finalizeCalls[1].recordId, 'meeting-existing');
   assert.equal(context.finalizedSegmentWatermark, 7);
   assert.equal(context.historyRewriteRequired, false);
+  assert.equal(context.activeMeetingRecordId, 'meeting-1');
   assert.equal(events.includes('clearBestEffort'), true);
   assert.equal(events.includes('send:history:changed'), true);
+});
+
+test('a failed new-session finalize releases the old record before the transcript resets', () => {
+  const { context, events } = createFinalizeCallerHarness();
+
+  const failed = context.finalizeMeeting('new-session');
+  assert.deepEqual(failed, { saved: false, reason: 'write_failed' });
+  assert.equal(context.activeMeetingRecordId, null, 'the next conversation must not join the meeting that failed to save');
+  assert.equal(context.finalizedSegmentWatermark, 0);
+  assert.equal(context.historyRewriteRequired, true);
+  assert.equal(context.transcriptDroppedTurns, 3);
+  assert.equal(context.transcriptClippedTurns, 2);
+  assert.equal(events.includes('advanceWatermark'), false);
+  assert.equal(events.includes('clearBestEffort'), false);
+  assert.equal(events.includes('persist:true'), true);
 });
 
 test('checkpoints exclude turns that are already saved to history', () => {
