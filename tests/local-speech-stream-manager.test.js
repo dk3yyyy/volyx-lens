@@ -715,6 +715,59 @@ test('does not queue a forced boundary while one is still in flight', async () =
   await manager.stop();
 });
 
+test('a VAD stop keeps earlier in-flight boundaries tracked when a newer boundary settles first', async () => {
+  const boundaryResolvers = [];
+  const worker = fakeWorker();
+  worker.streamBoundary = (channel) => {
+    worker.calls.push(['boundary', channel]);
+    return new Promise((resolve) => { boundaryResolvers.push(resolve); });
+  };
+  const manager = createLocalSpeechStreamManager({
+    worker,
+    modelId: 'parakeet-unified-en',
+    channels: ['you'],
+    maxInFlight: 512,
+    maxWindowMs: 1_000,
+    vad: { threshold: 100, silenceMs: 100, minSpeechMs: 20, maxUtteranceMs: 600_000 },
+  });
+  await manager.start();
+  const speech = speechChunk();
+  const silence = Buffer.alloc(WINDOW_CHUNK_SAMPLES * 2);
+
+  // Fill the 1 s window: one forced cut is in flight.
+  for (let index = 0; index < 10; index += 1) assert.equal(manager.append('you', speech), true);
+  assert.equal(worker.calls.filter(([kind]) => kind === 'boundary').length, 1);
+  // New audio after the cut, then a VAD stop: this window's boundary queues
+  // behind the unresolved forced cut instead of forgetting it.
+  assert.equal(manager.append('you', speech), true);
+  assert.equal(manager.append('you', silence), true);
+  assert.equal(worker.calls.filter(([kind]) => kind === 'boundary').length, 2);
+
+  // The newer request settles first (a slow acknowledgment for the earlier one).
+  boundaryResolvers[1]();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // Enough new audio to cross the forced-window bound again. The earlier cut is
+  // still unresolved, so no third boundary may stack behind it.
+  for (let index = 0; index < 10; index += 1) assert.equal(manager.append('you', speech), true);
+  assert.equal(
+    worker.calls.filter(([kind]) => kind === 'boundary').length,
+    2,
+    'the unresolved earlier boundary is still tracked after the window was cleared',
+  );
+
+  // Once it settles, the next window can cut again.
+  boundaryResolvers[0]();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(manager.append('you', speech), true);
+  assert.equal(worker.calls.filter(([kind]) => kind === 'boundary').length, 3);
+  assert.equal(manager.windowMs.you, 0);
+  assert.deepEqual(boundaryFeedPositions(worker), [10, 12, 23]);
+  boundaryResolvers[2]();
+  await new Promise((resolve) => setImmediate(resolve));
+  await manager.stop();
+});
+
 test('stop clears the window so nothing cuts after the stream ends', async () => {
   const worker = fakeWorker();
   const manager = createLocalSpeechStreamManager({
@@ -737,4 +790,3 @@ test('stop clears the window so nothing cuts after the stream ends', async () =>
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(worker.calls.filter(([kind]) => kind === 'boundary').length, 0);
 });
-
