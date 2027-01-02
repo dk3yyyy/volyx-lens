@@ -8,6 +8,7 @@ const SCREEN_VERB = 'look at|analy[sz]e|check|read|use|capture|inspect|view';
 // explicit determiner ("see my screen", "review the screenshot"). The optional
 // determiner on the older verbs is kept for phrases like "check screenshot".
 const BROAD_SCREEN_VERB = 'see|review|show|summari[sz]e|describe|explain|interpret|understand|tell me about|walk me through';
+const SCREEN_MODIFIER = '(?:(?:attached|shared|full|entire|whole)\\s+)?';
 // "the image"/"the page"/"the window" can also name a technical concept
 // ("explain image embeddings", "page replacement", "window function"). Block
 // those compounds so broad verbs only attach a screenshot for screen references.
@@ -16,9 +17,9 @@ const SCREEN_REFERENCE = new RegExp([
   '(^\\s*(?:screen|screenshot)\\s*:)',
   `\\b(?:on|from|in)\\s+(?:my|the|this|current)\\s+(?:${SCREEN_NOUN})\\b`,
   `\\b(?:this|current)\\s+(?:${SCREEN_NOUN})\\b`,
-  `\\b(?:${SCREEN_VERB})\\s+(?:my|the|this|current)?\\s*(?:${SCREEN_NOUN})\\b`,
-  `\\b(?:${BROAD_SCREEN_VERB})\\s+(?:me\\s+)?(?:my|the|this|current)?\\s*(?:screen|screenshot)\\b`,
-  `\\b(?:${BROAD_SCREEN_VERB})\\s+(?:me\\s+)?(?:my|the|this|current)\\s+(?:image|diagram|window|page)\\b${TECHNICAL_NOUN_TAIL}`,
+  `\\b(?:${SCREEN_VERB})\\s+(?:my|the|this|current)?\\s*${SCREEN_MODIFIER}(?:${SCREEN_NOUN})\\b`,
+  `\\b(?:${BROAD_SCREEN_VERB})\\s+(?:me\\s+)?(?:my|the|this|current)?\\s*${SCREEN_MODIFIER}(?:screen|screenshot)\\b`,
+  `\\b(?:${BROAD_SCREEN_VERB})\\s+(?:me\\s+)?(?:my|the|this|current)\\s+${SCREEN_MODIFIER}(?:image|diagram|window|page)\\b${TECHNICAL_NOUN_TAIL}`,
   '\\btake a screenshot\\b',
   `\\b(?:visible|shown|displayed)\\b.*\\b(?:${SCREEN_NOUN})\\b`,
   '\\bshown (?:here|above|on[- ]screen)\\b',
