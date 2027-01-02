@@ -1,8 +1,11 @@
 const QUESTION_START = /^(?:who|what|when|where|why|how|which|whose|can|could|would|will|do|does|did|is|are|was|were|have|has|had|should|may|might|tell me|walk me through|explain|describe)\b/i;
 const EMBEDDED_QUESTION = /\b(?:i(?:'d| would) like to know|i want to know|could you|can you|would you|tell me|walk me through|explain)\b/i;
+const MAX_QUESTION_CHARS = 500;
 
 function cleanQuestion(text) {
-  return String(text || '').trim().replace(/\s+/g, ' ').slice(-1000);
+  // Normalize whitespace only. Truncating before detection would drop the
+  // question stem (the word that raises confidence) from long turns.
+  return String(text || '').trim().replace(/\s+/g, ' ');
 }
 
 function questionCandidate(text) {
@@ -19,7 +22,7 @@ function detectQuestion(text) {
   if (words.length < 3) return null;
   const questionLike = candidate.endsWith('?') || QUESTION_START.test(candidate) || EMBEDDED_QUESTION.test(candidate);
   if (!questionLike) return null;
-  return candidate.slice(-500);
+  return truncateQuestion(candidate);
 }
 
 // Rough local confidence heuristic (0..1) used to gate opt-in automatic
@@ -38,4 +41,17 @@ function estimateQuestionConfidence(text) {
   return Math.min(1, Math.max(0, score));
 }
 
-module.exports = { detectQuestion, cleanQuestion, questionCandidate, estimateQuestionConfidence };
+// Keep the detected question within the bubble's display budget without
+// cutting the stem off. The head keeps the leading question word (which drives
+// confidence) and the tail keeps the closing punctuation, so the returned text
+// still scores like the full candidate when auto-answer re-checks confidence.
+function truncateQuestion(candidate) {
+  const text = String(candidate || '');
+  if (text.length <= MAX_QUESTION_CHARS) return text;
+  const marker = ' … ';
+  const tailLength = 80;
+  const headLength = MAX_QUESTION_CHARS - marker.length - tailLength;
+  return `${text.slice(0, headLength).trimEnd()}${marker}${text.slice(-tailLength).trimStart()}`;
+}
+
+module.exports = { detectQuestion, cleanQuestion, questionCandidate, estimateQuestionConfidence, truncateQuestion, MAX_QUESTION_CHARS };
