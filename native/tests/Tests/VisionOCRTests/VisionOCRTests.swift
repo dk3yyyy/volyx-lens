@@ -37,33 +37,33 @@ final class VisionOCRTests: XCTestCase {
     // MARK: - Observation Sorting Tests
 
     func testSortObservations_SingleElement_ReturnsSame() {
-        let observations = [(midY: 0.5, minX: 0.1)]
-        let sorted = sortObservations(observations) { ($0.midY, $0.minX) }
+        let observations = [(midY: 0.5, minX: 0.1, minY: 0.49, text: "only")]
+        let sorted = sortObservations(observations) { ($0.midY, $0.minX, $0.minY, $0.text) }
         XCTAssertEqual(sorted.count, 1)
         XCTAssertEqual(sorted[0].midY, 0.5)
     }
 
-    func testSortObservations_VerticalDifferenceAboveThreshold_SortsTopToBottom() {
-        // When vertical difference > 0.012, higher midY comes first (top to bottom)
+    func testSortObservations_DifferentRows_SortsTopToBottom() {
+        // Rows are bucketed by midY / 0.012; higher Vision midY comes first (top to bottom).
         let observations = [
-            (midY: 0.3, minX: 0.1),
-            (midY: 0.8, minX: 0.1),
-            (midY: 0.5, minX: 0.1)
+            (midY: 0.3, minX: 0.1, minY: 0.29, text: "bottom"),
+            (midY: 0.8, minX: 0.1, minY: 0.79, text: "top"),
+            (midY: 0.5, minX: 0.1, minY: 0.49, text: "middle")
         ]
-        let sorted = sortObservations(observations) { ($0.midY, $0.minX) }
+        let sorted = sortObservations(observations) { ($0.midY, $0.minX, $0.minY, $0.text) }
         XCTAssertEqual(sorted[0].midY, 0.8)
         XCTAssertEqual(sorted[1].midY, 0.5)
         XCTAssertEqual(sorted[2].midY, 0.3)
     }
 
-    func testSortObservations_VerticalDifferenceBelowThreshold_SortsLeftToRight() {
-        // When vertical difference <= 0.012, sort by minX (left to right)
+    func testSortObservations_SameRow_SortsLeftToRight() {
+        // Lines in the same row bucket sort by minX (left to right).
         let observations = [
-            (midY: 0.5, minX: 0.8),
-            (midY: 0.5, minX: 0.1),
-            (midY: 0.5, minX: 0.5)
+            (midY: 0.5, minX: 0.8, minY: 0.49, text: "right"),
+            (midY: 0.5, minX: 0.1, minY: 0.49, text: "left"),
+            (midY: 0.5, minX: 0.5, minY: 0.49, text: "center")
         ]
-        let sorted = sortObservations(observations) { ($0.midY, $0.minX) }
+        let sorted = sortObservations(observations) { ($0.midY, $0.minX, $0.minY, $0.text) }
         XCTAssertEqual(sorted[0].minX, 0.1)
         XCTAssertEqual(sorted[1].minX, 0.5)
         XCTAssertEqual(sorted[2].minX, 0.8)
@@ -71,12 +71,12 @@ final class VisionOCRTests: XCTestCase {
 
     func testSortObservations_MixedVerticalAndHorizontal() {
         let observations = [
-            (midY: 0.3, minX: 0.9),  // bottom-right
-            (midY: 0.8, minX: 0.5),  // top-center
-            (midY: 0.8, minX: 0.1),  // top-left
-            (midY: 0.3, minX: 0.1),  // bottom-left
+            (midY: 0.3, minX: 0.9, minY: 0.29, text: "bottom-right"),
+            (midY: 0.8, minX: 0.5, minY: 0.79, text: "top-center"),
+            (midY: 0.8, minX: 0.1, minY: 0.79, text: "top-left"),
+            (midY: 0.3, minX: 0.1, minY: 0.29, text: "bottom-left"),
         ]
-        let sorted = sortObservations(observations) { ($0.midY, $0.minX) }
+        let sorted = sortObservations(observations) { ($0.midY, $0.minX, $0.minY, $0.text) }
         // Top row first (midY=0.8), sorted left to right
         XCTAssertEqual(sorted[0].midY, 0.8)
         XCTAssertEqual(sorted[0].minX, 0.1)
@@ -90,9 +90,78 @@ final class VisionOCRTests: XCTestCase {
     }
 
     func testSortObservations_EmptyArray_ReturnsEmpty() {
-        let observations: [(midY: Double, minX: Double)] = []
-        let sorted = sortObservations(observations) { ($0.midY, $0.minX) }
+        let observations: [(midY: Double, minX: Double, minY: Double, text: String)] = []
+        let sorted = sortObservations(observations) { ($0.midY, $0.minX, $0.minY, $0.text) }
         XCTAssertTrue(sorted.isEmpty)
+    }
+
+    func testSortObservations_NonTransitiveCycle_OrdersByRowBucketsInEveryPermutation() {
+        // Under the old pairwise 0.012 tolerance comparator these three lines form
+        // a cycle: A<B (same row, minX), B<C (same row, minX), C<A (|midY| > 0.012).
+        // `sorted(by:)` requires a strict weak ordering, so that could interleave
+        // columns or vary run-to-run. Row buckets make the result deterministic.
+        let a = (midY: 0.500, minX: 0.1, minY: 0.49, text: "A")
+        let b = (midY: 0.5065, minX: 0.5, minY: 0.49, text: "B")
+        let c = (midY: 0.513, minX: 0.9, minY: 0.50, text: "C")
+        let permutations = [
+            [a, b, c], [a, c, b], [b, a, c],
+            [b, c, a], [c, a, b], [c, b, a],
+        ]
+        for input in permutations {
+            let sorted = sortObservations(input) { ($0.midY, $0.minX, $0.minY, $0.text) }
+            XCTAssertEqual(sorted.map(\.text), ["C", "A", "B"], "input order \(input.map(\.text))")
+        }
+    }
+
+    func testSortObservations_SameRowAndColumn_UsesDeterministicTiebreak() {
+        let observations = [
+            (midY: 0.5, minX: 0.2, minY: 0.40, text: "lower"),
+            (midY: 0.5, minX: 0.2, minY: 0.49, text: "upper-b"),
+            (midY: 0.5, minX: 0.2, minY: 0.49, text: "upper-a"),
+            (midY: 0.5, minX: 0.1, minY: 0.40, text: "left"),
+        ]
+        let sorted = sortObservations(observations) { ($0.midY, $0.minX, $0.minY, $0.text) }
+        // minX ascending, then higher minY first, then text ascending.
+        XCTAssertEqual(sorted.map(\.text), ["left", "upper-a", "upper-b", "lower"])
+    }
+
+    func testVisionOCRLinePrecedes_IsStrictWeakOrdering() {
+        let keys = [
+            VisionOCRLineKey(row: 43, minX: 0.9, minY: 0.50, text: "C"),
+            VisionOCRLineKey(row: 42, minX: 0.1, minY: 0.49, text: "A"),
+            VisionOCRLineKey(row: 42, minX: 0.5, minY: 0.49, text: "B"),
+            VisionOCRLineKey(row: 42, minX: 0.5, minY: 0.49, text: "B2"),
+            VisionOCRLineKey(row: 42, minX: 0.5, minY: 0.45, text: "B"),
+            VisionOCRLineKey(row: 0, minX: 0, minY: 0, text: ""),
+        ]
+        for a in keys {
+            XCTAssertFalse(visionOCRLinePrecedes(a, a), "irreflexive: \(a)")
+            for b in keys {
+                if a != b {
+                    XCTAssertNotEqual(
+                        visionOCRLinePrecedes(a, b),
+                        visionOCRLinePrecedes(b, a),
+                        "antisymmetric: \(a) vs \(b)"
+                    )
+                }
+                for c in keys where visionOCRLinePrecedes(a, b) && visionOCRLinePrecedes(b, c) {
+                    XCTAssertTrue(visionOCRLinePrecedes(a, c), "transitive: \(a) < \(b) < \(c)")
+                }
+            }
+        }
+    }
+
+    func testSortObservations_NonFiniteCoordinatesAreDeterministic() {
+        let observations = [
+            (midY: Double.nan, minX: Double.nan, minY: Double.nan, text: "nan"),
+            (midY: 0.5, minX: 0.1, minY: 0.4, text: "finite"),
+        ]
+        let sorted = sortObservations(observations) { ($0.midY, $0.minX, $0.minY, $0.text) }
+        XCTAssertEqual(sorted.map(\.text), ["finite", "nan"])
+        XCTAssertEqual(sortableVisionCoordinate(.nan), 0)
+        XCTAssertEqual(visionOCRRow(for: .nan), 0)
+        XCTAssertEqual(visionOCRRow(for: .infinity), 0)
+        XCTAssertEqual(visionOCRRow(for: 0.5), 42)
     }
 
     // MARK: - Join and Truncate Tests
