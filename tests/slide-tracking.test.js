@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const { hashFrame, hammingDistance, createSlideTracker } = require('../src/slide-tracking');
 const { MODES } = require('../src/prompts');
 const { shouldAttachScreen } = require('../src/response-context');
@@ -279,4 +280,87 @@ test('microphone capture does not start or stop slide tracking', () => {
   assert.doesNotMatch(stateFunction, /state\.capturing/);
   assert.match(main, /app\.whenReady\(\)\.then\([\s\S]*?startSlideTracking\(\)/);
   assert.match(main, /permission === 'display-capture'[\s\S]*?slideTrackingState\(\)\.enabled/);
+});
+
+test('shutdown stops slide sampling and its queued OCR before async teardown', () => {
+  const main = read('main.js');
+  const shutdown = main.slice(main.indexOf('async function shutdownAll()'), main.indexOf('function stopAllAndQuit()'));
+  const stopAt = shutdown.indexOf('stopSlideTracking();');
+  assert.ok(stopAt > 0, 'shutdownAll stops slide tracking');
+  assert.ok(stopAt < shutdown.indexOf('await systemAudioCapture.stop({ immediate: true })'), 'slides stop before audio/system teardown waits');
+  assert.ok(stopAt < shutdown.indexOf('await stopTranscriptionPipeline({ immediate: true })'));
+  assert.match(shutdown, /localOcr\.cancelAll\(\);/);
+});
+
+test('the real stop path cancels queued slide OCR and blocks a late screenshot from enqueueing', async () => {
+  const main = read('main.js');
+  const functionSource = (name) => {
+    const asyncStart = main.indexOf(`async function ${name}(`);
+    const start = asyncStart >= 0 ? asyncStart : main.indexOf(`function ${name}(`);
+    assert.notEqual(start, -1, `${name} must exist`);
+    const next = main.slice(start + 1).match(/\n[ \t]*(?:async\s+)?function\s+/);
+    return main.slice(start, next ? start + 1 + next.index : main.length);
+  };
+  const cancelledJobs = [];
+  const sent = [];
+  const observeCalls = [];
+  let captureCalls = 0;
+  let intervalCleared = null;
+  let resolveCapture;
+  const pendingCapture = new Promise((resolve) => { resolveCapture = resolve; });
+  const interval = { id: 'slide-interval' };
+  const jobs = new Map([[1, 'slide-ocr-old']]);
+  const context = {
+    slideTrackingInFlight: false,
+    slideTrackingGeneration: 5,
+    slideTrackingPaused: false,
+    slideTrackingTimer: interval,
+    slideOcrJobs: jobs,
+    slideOcrJobSequence: 0,
+    MAX_PENDING_SLIDE_OCR_JOBS: 4,
+    pendingSlideReview: { token: 'review' },
+    store: { getSettings: () => ({ transcription: { slideTracking: true } }) },
+    slideTracker: {
+      observe: (hash) => { observeCalls.push(hash); return { removed: [], emitted: { sequence: 1 } }; },
+      attachPreview: () => true,
+      clear: () => ({ cleared: 0 }),
+    },
+    localOcr: {
+      cancel: (jobId) => { cancelledJobs.push(jobId); return true; },
+      cancelQueued: () => true,
+      recognize: () => { throw new Error('a stopped session must not start OCR'); },
+    },
+    captureScreenshot: () => { captureCalls += 1; return pendingCapture; },
+    activeDisplayId: () => 'display-1',
+    nativeImage: { createFromDataURL: () => ({ getSize: () => ({ width: 10, height: 10 }), getBitmap: () => Buffer.alloc(0) }) },
+    hashFrame: () => 'hash',
+    recentSlideTranscriptExcerpt: () => '',
+    publishSlideTrackingState: () => { sent.push('slide-tracking:state'); },
+    send: (channel) => sent.push(channel),
+    clearInterval: (timer) => { intervalCleared = timer; },
+    startSlideTracking: () => { throw new Error('shutdown must not restart tracking'); },
+    console: { log: () => {} },
+  };
+  vm.createContext(context);
+  for (const name of ['cancelSlideOcr', 'clearSlideTrackingData', 'stopSlideTracking', 'sampleSlideFrame']) {
+    vm.runInContext(functionSource(name), context);
+  }
+
+  const pendingSample = vm.runInContext('sampleSlideFrame(5)', context);
+  assert.equal(captureCalls, 1, 'the screenshot is in flight');
+  assert.equal(jobs.size, 1);
+
+  vm.runInContext('stopSlideTracking()', context);
+  assert.deepEqual(cancelledJobs, ['slide-ocr-old'], 'queued OCR is cancelled through the real cancellation path');
+  assert.equal(jobs.size, 0);
+  assert.equal(context.slideTrackingTimer, null);
+  assert.equal(context.slideTrackingGeneration, 7);
+  assert.equal(intervalCleared, interval);
+  assert.equal(context.pendingSlideReview, null);
+
+  resolveCapture('data:image/jpeg;base64,AA==');
+  await pendingSample;
+  assert.equal(observeCalls.length, 0, 'the late screenshot cannot feed the cleared tracker');
+  assert.equal(jobs.size, 0, 'the late screenshot cannot enqueue another OCR job');
+  assert.equal(context.slideTrackingInFlight, false);
 });

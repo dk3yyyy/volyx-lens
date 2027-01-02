@@ -42,7 +42,7 @@ function quitHarness() {
 
   let release;
   const gate = new Promise((resolve, reject) => { release = { resolve, reject }; });
-  const calls = { stop: 0, quits: 0 };
+  const calls = { stop: 0, quits: 0, slides: 0 };
   const quitEvents = [];
   const app = {
     handlers: {},
@@ -63,6 +63,7 @@ function quitHarness() {
     captureStartedAt: 0,
     updateScheduler: { stop() {} },
     clearCaptureTimers() {},
+    stopSlideTracking() { calls.slides += 1; },
     cancelLiveRealtimeDiagnostic() {},
     pendingDisplayCapture: false,
     systemAudioCapture: { stop() { calls.stop += 1; return gate; } },
@@ -98,6 +99,7 @@ test('repeated quits wait for the in-flight cleanup and then pass through', asyn
   harness.handler(first);
   assert.equal(first.prevented, true, 'the first quit starts cleanup instead of exiting');
   assert.equal(harness.calls.stop, 1);
+  assert.equal(harness.calls.slides, 1, 'slide sampling stops as part of startup/quit cleanup');
 
   const second = { prevented: false, preventDefault() { this.prevented = true; } };
   harness.handler(second);
