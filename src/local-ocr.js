@@ -155,8 +155,8 @@ function inspectBundleDirectory(dirPath) {
     if (stat.isSymbolicLink() || !stat.isDirectory()) return 'unsafe';
     if (!permissionsAreSafe(stat) || !ownerIsTrusted(stat)) return 'unsafe';
     return 'safe';
-  } catch {
-    return 'missing';
+  } catch (error) {
+    return error && error.code === 'ENOENT' ? 'missing' : 'unsafe';
   }
 }
 
@@ -168,9 +168,27 @@ function inspectBundleFile(filePath) {
     if (!permissionsAreSafe(stat) || !ownerIsTrusted(stat)) return 'unsafe';
     if (!parentDirectoryIsSafe(filePath)) return 'unsafe';
     return 'safe';
-  } catch {
-    return 'missing';
+  } catch (error) {
+    return error && error.code === 'ENOENT' ? 'missing' : 'unsafe';
   }
+}
+
+// Tesseract loads every shared library it needs from the directory on
+// LD_LIBRARY_PATH, so each entry there must be as trustworthy as the helper
+// itself. The same applies to tessdata, which Tesseract reads for language
+// data. Bundle directories are flat; symlinks and nested entries are rejected.
+function inspectBundleEntries(dirPath) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dirPath);
+  } catch (error) {
+    return error && error.code === 'ENOENT' ? 'missing' : 'unsafe';
+  }
+  for (const entry of entries) {
+    const state = inspectBundleFile(path.join(dirPath, entry));
+    if (state !== 'safe') return state;
+  }
+  return 'safe';
 }
 
 function resolveTesseractHelper({ tesseractPath, env = process.env, candidatePaths = TESSERACT_CANDIDATE_PATHS } = {}) {
@@ -225,10 +243,18 @@ function validateBundledTesseractHelper(bundle, platform = process.platform) {
     if (bundle.lib) {
       const lib = inspectBundleDirectory(bundle.lib);
       if (lib === 'unsafe') return { ready: false, reason: 'unsafe_helper' };
+      if (lib === 'safe') {
+        const libraries = inspectBundleEntries(bundle.lib);
+        if (libraries === 'unsafe') return { ready: false, reason: 'unsafe_helper' };
+        if (libraries === 'missing') return { ready: false, reason: 'tesseract_missing' };
+      }
     }
     const tessdata = inspectBundleDirectory(bundle.tessdata);
     if (tessdata === 'unsafe') return { ready: false, reason: 'unsafe_helper' };
     if (tessdata === 'missing') return { ready: false, reason: 'tesseract_missing' };
+    const tessdataEntries = inspectBundleEntries(bundle.tessdata);
+    if (tessdataEntries === 'unsafe') return { ready: false, reason: 'unsafe_helper' };
+    if (tessdataEntries === 'missing') return { ready: false, reason: 'tesseract_missing' };
     const traineddata = inspectBundleFile(path.join(bundle.tessdata, 'eng.traineddata'));
     if (traineddata === 'unsafe') return { ready: false, reason: 'unsafe_helper' };
     if (traineddata === 'missing') return { ready: false, reason: 'tesseract_missing' };
@@ -351,11 +377,22 @@ function runTesseractHelper(options) {
   });
 }
 
+// A missing candidate can sit ahead of a rejected one (for example, no bundled
+// Tesseract but a system helper that failed its safety check). Prefer a ready
+// candidate, then a safety failure, so the UI does not claim Tesseract is
+// simply not installed when a helper was found and rejected.
+function pickOcrCandidate(candidates) {
+  return candidates.find((candidate) => candidate.ready)
+    || candidates.find((candidate) => candidate.reason === 'unsafe_helper')
+    || candidates[0];
+}
+
 function createLocalOcr({
   platform = process.platform,
   helperPath,
   tesseractPath,
   bundledTesseract,
+  candidatePaths = TESSERACT_CANDIDATE_PATHS,
   env = process.env,
   app = null,
   resourcesPath = process.resourcesPath,
@@ -364,7 +401,7 @@ function createLocalOcr({
   timeoutMs = DEFAULT_TIMEOUT_MS,
 } = {}) {
   const resolvedPath = helperPath || resolveVisionHelper({ app, resourcesPath, projectDir });
-  const resolvedTesseract = resolveTesseractHelper({ tesseractPath, env });
+  const resolvedTesseract = resolveTesseractHelper({ tesseractPath, env, candidatePaths });
   const activeChildren = new Map();
   const pendingJobs = new Set();
   const queuedJobs = [];
@@ -429,7 +466,7 @@ function createLocalOcr({
 
   function availability() {
     const candidates = validateOcrHelper();
-    const config = candidates.find((candidate) => candidate.ready) || candidates[0];
+    const config = pickOcrCandidate(candidates);
     return { available: config.ready, engine: config.engine, reason: config.reason };
   }
 
@@ -443,9 +480,10 @@ function createLocalOcr({
     if (queued.state.cancelled || queued.generation !== generation) {
       result = { status: 'cancelled' };
     } else {
-      const candidates = validateOcrHelper().filter((candidate) => candidate.ready);
+      const allCandidates = validateOcrHelper();
+      const candidates = allCandidates.filter((candidate) => candidate.ready);
       if (!candidates.length) {
-        result = { status: 'unavailable', reason: validateOcrHelper()[0].reason };
+        result = { status: 'unavailable', reason: pickOcrCandidate(allCandidates).reason };
       } else {
         let image;
         try { image = decodeImageDataUrl(queued.dataUrl); }

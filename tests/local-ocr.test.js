@@ -325,6 +325,44 @@ test('bundled Tesseract rejects group-writable helper, library/tessdata director
   assert.equal(check(linked).reason, 'unsafe_helper');
 });
 
+test('bundled Tesseract rejects group-writable or symlinked library files and unsafe extra tessdata', { skip: process.platform === 'win32' }, (t) => {
+  const check = (dir) => validateBundledTesseractHelper(bundleDescriptor(dir), 'linux');
+
+  const healthy = bundledTesseractFixture();
+  t.after(() => fs.rmSync(healthy, { recursive: true, force: true }));
+  const safeLibrary = path.join(healthy, 'lib', 'libtesseract.so.5');
+  fs.writeFileSync(safeLibrary, 'fake-library', { mode: 0o644 });
+  fs.chmodSync(safeLibrary, 0o644);
+  const safeTraineddata = path.join(healthy, 'tessdata', 'osd.traineddata');
+  fs.writeFileSync(safeTraineddata, 'fake-osd', { mode: 0o644 });
+  fs.chmodSync(safeTraineddata, 0o644);
+  assert.equal(check(healthy).ready, true, 'safe regular library and tessdata files are accepted');
+
+  const writableLibrary = bundledTesseractFixture();
+  t.after(() => fs.rmSync(writableLibrary, { recursive: true, force: true }));
+  const writableLibraryFile = path.join(writableLibrary, 'lib', 'libtesseract.so.5');
+  fs.writeFileSync(writableLibraryFile, 'fake-library', { mode: 0o644 });
+  fs.chmodSync(writableLibraryFile, 0o775);
+  assert.equal(check(writableLibrary).ready, false);
+  assert.equal(check(writableLibrary).reason, 'unsafe_helper');
+
+  const linkedLibrary = bundledTesseractFixture();
+  t.after(() => fs.rmSync(linkedLibrary, { recursive: true, force: true }));
+  const realLibrary = path.join(linkedLibrary, 'real-library.so');
+  fs.writeFileSync(realLibrary, 'fake-library', { mode: 0o644 });
+  fs.symlinkSync(realLibrary, path.join(linkedLibrary, 'lib', 'libtesseract.so.5'));
+  assert.equal(check(linkedLibrary).ready, false);
+  assert.equal(check(linkedLibrary).reason, 'unsafe_helper');
+
+  const writableExtraTessdata = bundledTesseractFixture();
+  t.after(() => fs.rmSync(writableExtraTessdata, { recursive: true, force: true }));
+  const osd = path.join(writableExtraTessdata, 'tessdata', 'osd.traineddata');
+  fs.writeFileSync(osd, 'fake-osd', { mode: 0o644 });
+  fs.chmodSync(osd, 0o664);
+  assert.equal(check(writableExtraTessdata).ready, false);
+  assert.equal(check(writableExtraTessdata).reason, 'unsafe_helper');
+});
+
 test('Linux OCR skips an unsafe PATH candidate when a safe system Tesseract follows', { skip: process.platform === 'win32' }, (t) => {
   const unsafeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'volyx-ocr-unsafe-'));
   const safeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'volyx-ocr-safe-'));
@@ -352,6 +390,25 @@ test('local OCR reports an unsafe Tesseract instead of spawning it', { skip: pro
     tesseractPath: helper,
     bundledTesseract: null,
     env: { PATH: '' },
+    spawnImpl: () => { spawned = true; return fakeChild(); },
+  });
+  assert.deepEqual(runner.availability(), { available: false, engine: null, reason: 'unsafe_helper' });
+  assert.deepEqual(await runner.recognize(image()), { status: 'unavailable', reason: 'unsafe_helper' });
+  assert.equal(spawned, false);
+});
+
+test('local OCR reports an unsafe system Tesseract when the bundle is absent', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'volyx-ocr-system-unsafe-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const helper = path.join(dir, 'tesseract');
+  fs.writeFileSync(helper, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  fs.chmodSync(helper, 0o775);
+  let spawned = false;
+  const runner = createLocalOcr({
+    platform: 'linux',
+    bundledTesseract: path.join(dir, 'absent-bundle'),
+    candidatePaths: [],
+    env: { PATH: dir },
     spawnImpl: () => { spawned = true; return fakeChild(); },
   });
   assert.deepEqual(runner.availability(), { available: false, engine: null, reason: 'unsafe_helper' });
