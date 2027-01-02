@@ -399,6 +399,12 @@ const pendingTaskContextOcr = new Set();
 let win = null;
 let windowDock = { side: 'top', collapsed: false, anchor: null };
 let windowAutoFit = null;
+// Linux emits `move` for every bounds change, including our own docking moves.
+// Remember the last programmatic target and ignore those events so a synthetic
+// move can never trigger the auto-fit loop.
+let lastAppliedDockBounds = null;
+let programmaticMoveUntil = 0;
+let linuxMoveTrackingReady = false;
 const AUTO_FIT_DELAY_MS = 400;
 // Fail closed until the trusted renderer finishes booting and reports whether
 // onboarding or Settings is visible.
@@ -1489,8 +1495,12 @@ function applyDockBounds({ side = windowDock.side, collapsed = windowDock.collap
   // the minimum size from clamping the window back over the work area (VR-20).
   const effectiveCollapsed = nextBounds.collapsed === true;
   windowDock = { side, collapsed: effectiveCollapsed, anchor: resolvedAnchor };
+  lastAppliedDockBounds = { ...nextBounds };
   if (effectiveCollapsed) win.setMinimumSize(1, 1);
-  if (!sameBounds(currentBounds, nextBounds)) win.setBounds(nextBounds, false);
+  if (!sameBounds(currentBounds, nextBounds)) {
+    programmaticMoveUntil = Date.now() + 150;
+    win.setBounds(nextBounds, false);
+  }
   if (!effectiveCollapsed) win.setMinimumSize(500, 480);
   publishDockState();
 }
@@ -1640,6 +1650,9 @@ function createWindow() {
   // Crash state belongs to a window, not the app: a recreated window starts with
   // no forced pass-through and its fresh renderer reports its own click-through.
   overlayPassThroughForced = false;
+  lastAppliedDockBounds = null;
+  programmaticMoveUntil = 0;
+  linuxMoveTrackingReady = false;
   const { workArea } = screen.getPrimaryDisplay();
   const { width: W, height: H } = dockSizes().expanded;
   const initialAccentTheme = normalizeAccentTheme(store.getSettings().appearance && store.getSettings().appearance.theme);
@@ -1678,18 +1691,39 @@ function createWindow() {
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   if (typeof win.setHiddenInMissionControl === 'function') win.setHiddenInMissionControl(true);
   windowAutoFit = createWindowAutoFitController({ fit: fitWindowToMovedEdge, delayMs: AUTO_FIT_DELAY_MS });
-  win.on('will-move', () => {
-    windowAutoFit?.beginManualMove();
-  });
-  win.on('moved', () => {
-    windowAutoFit?.recordMove(screen.getCursorScreenPoint());
-  });
+  if (process.platform === 'linux') {
+    // Electron's will-move/moved pair is macOS/Windows only. On Linux `move`
+    // fires for programmatic bounds too, so ignore our own docking moves and
+    // treat only a settled user drag (which the controller debounces) as intent.
+    win.on('move', () => {
+      if (!linuxMoveTrackingReady || Date.now() < programmaticMoveUntil) return;
+      const bounds = win.getBounds();
+      if (lastAppliedDockBounds && sameBounds(bounds, lastAppliedDockBounds)) {
+        // Dragged back to the current dock position before the quiet timer:
+        // drop the pending fit rather than snapping to an edge that was only
+        // an intermediate cursor position.
+        windowAutoFit?.cancel();
+        return;
+      }
+      windowAutoFit?.beginManualMove();
+      windowAutoFit?.recordMove(screen.getCursorScreenPoint());
+    });
+  } else {
+    win.on('will-move', () => {
+      windowAutoFit?.beginManualMove();
+    });
+    win.on('moved', () => {
+      windowAutoFit?.recordMove(screen.getCursorScreenPoint());
+    });
+  }
   win.on('close', () => {
     windowAutoFit?.cancel();
   });
   win.on('closed', () => {
     windowAutoFit?.cancel();
     windowAutoFit = null;
+    lastAppliedDockBounds = null;
+    linuxMoveTrackingReady = false;
   });
 
   win.loadURL(APP_ENTRY_URL);
@@ -1715,6 +1749,7 @@ function createWindow() {
     } else {
       publishDockState();
     }
+    linuxMoveTrackingReady = true;
     rendererHasLoaded = true;
     win.showInactive();
   });

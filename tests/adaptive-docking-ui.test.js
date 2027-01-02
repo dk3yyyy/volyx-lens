@@ -26,16 +26,20 @@ test('native dragging stays free and docking auto-fits only after user movement 
   assert.match(main, /railCenter/);
   assert.match(main, /win\.setBounds\(nextBounds/);
   assert.match(main, /screen\.getDisplayNearestPoint/);
+  assert.match(main, /if \(process\.platform === 'linux'\) \{[\s\S]*?win\.on\('move',[\s\S]*?Date\.now\(\) < programmaticMoveUntil[\s\S]*?sameBounds\(bounds, lastAppliedDockBounds\)[\s\S]*?windowAutoFit\?\.beginManualMove\(\)[\s\S]*?windowAutoFit\?\.recordMove\(screen\.getCursorScreenPoint\(\)\)/);
+  assert.match(main, /sameBounds\(bounds, lastAppliedDockBounds\)\) \{[\s\S]*?windowAutoFit\?\.cancel\(\);[\s\S]*?return;/, 'returning to the docked position cancels a pending fit');
   assert.match(main, /win\.on\('will-move',[\s\S]*windowAutoFit\?\.beginManualMove\(\)/);
   assert.match(main, /win\.on\('moved',[\s\S]*windowAutoFit\?\.recordMove\(screen\.getCursorScreenPoint\(\)\)/);
-  assert.doesNotMatch(main, /win\.on\(['"]move['"]/);
+  assert.match(main, /lastAppliedDockBounds = \{ \.\.\.nextBounds \}/);
+  assert.match(main, /programmaticMoveUntil = Date\.now\(\) \+ 150;[\s\S]*?win\.setBounds\(nextBounds, false\)/);
+  assert.match(main, /linuxMoveTrackingReady = true;\n\s*rendererHasLoaded = true;/, 'Linux move tracking starts only after initial docking');
   assert.match(main, /win\.on\('close',[\s\S]*windowAutoFit\?\.cancel\(\)/);
   assert.match(main, /function fitWindowToMovedEdge\(anchor\)[\s\S]*if \(windowDock\.collapsed \|\| !anchor\) return;/);
   assert.match(main, /fitWindowToMovedEdge\(anchor\)[\s\S]*screen\.getDisplayNearestPoint\(anchor\)[\s\S]*dockSideForIntent\(\{ point: anchor, workArea: display\.workArea \}\)/);
   assert.match(main, /applyDockBounds\(\{ side, collapsed: false, anchor, targetDisplay: display \}\)/);
   assert.match(main, /function applyDockBounds[\s\S]*windowAutoFit\?\.cancel\(\)/);
   assert.match(main, /AUTO_FIT_DELAY_MS\s*=\s*400/);
-  assert.match(main, /if \(!sameBounds\(currentBounds, nextBounds\)\) win\.setBounds\(nextBounds, false\)/);
+  assert.match(main, /if \(!sameBounds\(currentBounds, nextBounds\)\) \{\s*programmaticMoveUntil[\s\S]*?win\.setBounds\(nextBounds, false\);/);
   assert.match(main, /onTrusted\('window:set-collapsed',[\s\S]*dockSideForIntent[\s\S]*applyDockBounds\(\{ side, collapsed: nextCollapsed, anchor \}\)/);
   assert.match(main, /did-finish-load[\s\S]*side:\s*windowDock\.side[\s\S]*collapsed:\s*windowDock\.collapsed/);
 });
@@ -60,7 +64,7 @@ test('renderer reload preserves a freely dragged expanded window', () => {
   assert.match(main, /let rendererHasLoaded = false;/);
   assert.match(
     main,
-    /if \(!rendererHasLoaded\)[\s\S]*else if \(windowDock\.collapsed\) \{\s*applyDockBounds\(windowDock\);\s*\} else \{\s*publishDockState\(\);\s*\}\s*rendererHasLoaded = true;/
+    /if \(!rendererHasLoaded\)[\s\S]*else if \(windowDock\.collapsed\) \{\s*applyDockBounds\(windowDock\);\s*\} else \{\s*publishDockState\(\);\s*\}\s*linuxMoveTrackingReady = true;\s*rendererHasLoaded = true;/
   );
 });
 
