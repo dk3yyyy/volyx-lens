@@ -80,12 +80,6 @@
           "volyx-lens-system-audio",
           "volyx-speech-worker",
           "volyx-speech-worker.exe",
-          "whisper-server",
-          "whisper-server.exe",
-          "whisper.dll",
-          "ggml*.dll",
-          "libwhisper.so*",
-          "libggml*.so*",
           "tesseract/**/*"
         ]
       }
@@ -119,7 +113,18 @@
         "nsis"
       ],
       "icon": "build/icon.png",
-      "artifactName": "volyx-lens-${version}-win-${arch}.${ext}"
+      "artifactName": "volyx-lens-${version}-win-${arch}.${ext}",
+      "extraResources": [
+        {
+          "from": "native-bin",
+          "to": "native",
+          "filter": [
+            "whisper-server.exe",
+            "whisper.dll",
+            "ggml*.dll"
+          ]
+        }
+      ]
     },
     "linux": {
       "target": [
@@ -127,7 +132,18 @@
       ],
       "icon": "build/icon.png",
       "category": "Utility",
-      "artifactName": "volyx-lens-${version}-linux-${arch}.${ext}"
+      "artifactName": "volyx-lens-${version}-linux-${arch}.${ext}",
+      "extraResources": [
+        {
+          "from": "native-bin",
+          "to": "native",
+          "filter": [
+            "whisper-server",
+            "libwhisper.so*",
+            "libggml*.so*"
+          ]
+        }
+      ]
     },
     "nsis": {
       "oneClick": false,

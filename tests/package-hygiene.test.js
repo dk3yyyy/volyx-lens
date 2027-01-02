@@ -43,9 +43,21 @@ test('the sidecar resolver and packaging agree on the bundled whisper-server bin
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   const resolver = fs.readFileSync(path.join(root, 'src', 'whisper-sidecar.js'), 'utf8');
 
-  const filter = pkg.build.extraResources[0].filter;
-  assert.ok(filter.includes('whisper-server'), 'bundled whisper-server binary must be shippable via extraResources');
-  assert.ok(filter.includes('whisper-server.exe'), 'bundled whisper-server.exe must be shippable via extraResources');
+  // The whisper runtime is scoped to the platforms that can actually spawn it;
+  // the shared filter must not copy every platform's binaries into every app.
+  const sharedFilter = pkg.build.extraResources[0].filter;
+  assert.ok(!sharedFilter.some((pattern) => /whisper|ggml/i.test(pattern)), 'shared extraResources must not copy whisper runtimes indiscriminately');
+  const windowsFilter = pkg.build.win.extraResources[0].filter;
+  assert.ok(windowsFilter.includes('whisper-server.exe'), 'bundled whisper-server.exe must be shippable on Windows');
+  assert.ok(windowsFilter.includes('whisper.dll'), 'the Windows whisper DLL must ship beside the server');
+  assert.ok(windowsFilter.includes('ggml*.dll'), 'the Windows ggml backend DLLs must ship beside the server');
+  assert.ok(!windowsFilter.includes('whisper-server') && !windowsFilter.includes('libwhisper.so*'), 'Windows must not copy Linux whisper runtimes');
+  const linuxFilter = pkg.build.linux.extraResources[0].filter;
+  assert.ok(linuxFilter.includes('whisper-server'), 'bundled whisper-server binary must be shippable on Linux');
+  assert.ok(linuxFilter.includes('libwhisper.so*'), 'Linux must ship libwhisper beside the server');
+  assert.ok(linuxFilter.includes('libggml*.so*'), 'Linux must ship the ggml backend libraries beside the server');
+  assert.ok(!linuxFilter.includes('whisper-server.exe') && !linuxFilter.includes('whisper.dll'), 'Linux must not copy Windows whisper runtimes');
+  assert.equal(pkg.build.mac.extraResources, undefined, 'macOS has no whisper-server runtime to ship');
 
   assert.ok(
     /path\.join\(resourcesPath, 'native', platform === 'win32' \? 'whisper-server\.exe' : 'whisper-server'\)/.test(resolver),

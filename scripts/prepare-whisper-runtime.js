@@ -23,6 +23,16 @@ const SKIP_ENV = 'VOLYX_LENS_SKIP_WHISPER_RUNTIME';
 const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const SUPPORTED_ARCHIVES = new Set(['zip', 'tar.gz']);
+// Every staging name a whisper runtime may carry, including names left by an
+// older release that the current manifest no longer lists. These mirror the
+// host-specific extraResources filters so nothing foreign can be copied.
+const RUNTIME_FILE_PATTERNS = [
+  /^whisper-server(?:\.exe)?$/,
+  /^whisper\.dll$/,
+  /^ggml.*\.dll$/,
+  /^libwhisper\.so(?:\..*)?$/,
+  /^libggml.*\.so(?:\..*)?$/,
+];
 
 // Hash a file without loading it into memory.
 function sha256File(filePath) {
@@ -54,19 +64,30 @@ function isPinnedFile(filePath, expectedSha256) {
   }
 }
 
-// A worktree that built Linux and then macOS would otherwise leave the Linux
-// executable in native-bin/, and extraResources would copy it into the Mac app.
-// The resolver only checks that a whisper-server file exists, so the Mac build
-// would then advertise an offline engine that cannot spawn. Removing the files a
-// previous pack staged keeps every unsupported package honest.
-function removeStaleRuntimeFiles(directory) {
+// A worktree that built Linux and then macOS (or Windows) would otherwise leave
+// the previous platform's executable and libraries in native-bin/, where
+// extraResources would copy them into the new package. The resolver only checks
+// that a whisper-server file exists, so a Mac build could advertise an offline
+// engine that cannot spawn, and a Windows installer could ship Linux binaries.
+// Every target removes runtime files that do not belong to it; `keep` is empty
+// for an unsupported target (remove everything) and holds the installed
+// target's own file names when its files are already verified in place.
+function removeStaleRuntimeFiles(directory, keep = new Set()) {
+  const keepNames = keep instanceof Set ? keep : new Set(keep);
   const names = new Set();
   for (const entry of Object.values(MANIFEST)) {
     names.add(entry.binaryName);
     for (const library of entry.libraries) names.add(library.name);
   }
+  if (fs.existsSync(directory)) {
+    for (const name of fs.readdirSync(directory)) {
+      if (!RUNTIME_FILE_PATTERNS.some((pattern) => pattern.test(name))) continue;
+      if (fs.lstatSync(path.join(directory, name)).isFile()) names.add(name);
+    }
+  }
   const removed = [];
   for (const name of names) {
+    if (keepNames.has(name)) continue;
     const file = path.join(directory, name);
     if (fs.existsSync(file)) {
       fs.rmSync(file, { force: true });
@@ -74,6 +95,15 @@ function removeStaleRuntimeFiles(directory) {
     }
   }
   return removed;
+}
+
+// The runtime files a target installs. Used to preserve an already-verified
+// install while pruning every file that belongs to another target.
+function runtimeFileNames(runtime) {
+  return new Set([
+    runtime.binaryName,
+    ...runtime.libraries.map((library) => library.name),
+  ]);
 }
 
 function displayPath(file, projectDir) {
@@ -317,10 +347,24 @@ async function prepareWhisperRuntime({
 
   const key = platformKey({ platform: target.platform || platform, arch: target.arch || arch }) || `${target.platform}-${target.arch}`;
   const binariesDir = path.join(projectDir, 'native-bin');
-  const installed = installedBinaryPath({ directory: binariesDir, runtime: target });
+  // If this target is already fully installed (binary and every library match
+  // their pinned hashes), keep its files and drop only other targets' files.
+  // Otherwise clear every known runtime file first: linux-x64 and linux-arm64
+  // share names like whisper-server and libggml.so.0, and keeping a name because
+  // the target uses it would let a stale binary of the other architecture
+  // survive until the install overwrites only some of the files.
+  const installedBefore = installedBinaryPath({ directory: binariesDir, runtime: target });
+  const removed = removeStaleRuntimeFiles(
+    binariesDir,
+    installedBefore ? runtimeFileNames(target) : new Set(),
+  );
+  const staleNote = removed.length
+    ? ` Removed ${removed.length} whisper runtime file(s) staged by another target: ${removed.join(', ')}.`
+    : '';
+  const installed = installedBefore;
   if (installed) {
-    log(`whisper-server: ${target.release} (${target.tag}) is already installed for ${key} at ${displayPath(installed, projectDir)}.`);
-    return { status: 'up-to-date', binary: installed, target: key, version: target.release, tag: target.tag, sha256: target.binarySha256 };
+    log(`whisper-server: ${target.release} (${target.tag}) is already installed for ${key} at ${displayPath(installed, projectDir)}.${staleNote}`);
+    return { status: 'up-to-date', binary: installed, target: key, version: target.release, tag: target.tag, sha256: target.binarySha256, removed };
   }
 
   const resolvedCacheDir = cacheDir || path.join(binariesDir, '.whisper-runtime-cache');
@@ -337,14 +381,15 @@ async function prepareWhisperRuntime({
   }
 
   const binary = path.join(binariesDir, target.binaryName);
-  log(`whisper-server: installed ${target.release} (${target.tag}) for ${key} at ${displayPath(binary, projectDir)} (sha256 ${target.binarySha256}).`);
-  return { status: 'installed', binary, target: key, version: target.release, tag: target.tag, sha256: target.binarySha256 };
+  log(`whisper-server: installed ${target.release} (${target.tag}) for ${key} at ${displayPath(binary, projectDir)} (sha256 ${target.binarySha256}).${staleNote}`);
+  return { status: 'installed', binary, target: key, version: target.release, tag: target.tag, sha256: target.binarySha256, removed };
 }
 
 module.exports = {
   SKIP_ENV,
   extractZipInProcess,
   removeStaleRuntimeFiles,
+  runtimeFileNames,
   MAX_ARCHIVE_BYTES,
   prepareWhisperRuntime,
   sha256File,
