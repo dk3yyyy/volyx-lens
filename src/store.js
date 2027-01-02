@@ -462,6 +462,12 @@ function applyApiKeyUpdates(updates) {
 function updateSettingsAndApiKeys(patch, updates) {
   load();
   const previous = data;
+  // applyApiKeyUpdates() may clear a locked credential record so the newly typed
+  // key can replace it. Restore that bookkeeping too when the write fails, or a
+  // later unrelated save would overwrite a still-recoverable sealed record.
+  const previousCredentialRecord = persistedCredentialRecord;
+  const previousCredentialLocked = credentialRecordLocked;
+  const previousCredentialsDeferred = credentialsDeferred;
   data = clone(data);
   try {
     applyApiKeyUpdates(updates);
@@ -471,6 +477,9 @@ function updateSettingsAndApiKeys(patch, updates) {
     save();
   } catch (error) {
     data = previous;
+    persistedCredentialRecord = previousCredentialRecord;
+    credentialRecordLocked = previousCredentialLocked;
+    credentialsDeferred = previousCredentialsDeferred;
     throw error;
   }
   return publicSettings();

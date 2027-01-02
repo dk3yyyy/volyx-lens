@@ -372,6 +372,39 @@ test('settings and credential updates commit in one atomic write and roll back t
   assert.notEqual(before, committed);
 });
 
+test('a failed credential replacement keeps the locked sealed record recoverable', () => {
+  const userData = temporaryUserData();
+  const file = path.join(userData, 'volyx-lens-data.json');
+  const lockedRecord = { version: 1, mode: 'safeStorage', values: { openai: 'opaque-one' } };
+  fs.writeFileSync(file, JSON.stringify({ smart: false, credentials: lockedRecord }));
+  const brokenIdentity = {
+    isEncryptionAvailable: () => true,
+    encryptString: (value) => Buffer.from(`sealed:${value}`, 'utf8'),
+    decryptString: () => { throw new Error('wrong application identity'); },
+  };
+  const store = loadStore(userData, brokenIdentity);
+  assert.equal(store.getPublicSettings().credentialStatus.backend, 'locked-safeStorage');
+
+  const originalRename = fs.renameSync;
+  fs.renameSync = () => { throw new Error('simulated disk failure'); };
+  try {
+    assert.throws(() => store.updateSettingsAndApiKeys({ smart: true }, { openai: 'replacement-key' }), /could not be saved/i);
+  } finally {
+    fs.renameSync = originalRename;
+  }
+
+  const status = store.getPublicSettings().credentialStatus;
+  assert.equal(status.backend, 'locked-safeStorage', 'the locked credential state is restored after the failed save');
+  assert.equal(status.present.openai, true);
+
+  // A later unrelated save must keep the recoverable sealed record instead of
+  // sealing an empty/keyless in-memory key set over it.
+  store.setSettings({ provider: 'openai' });
+  const persisted = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual(persisted.credentials, lockedRecord);
+  assert.equal(persisted.provider, 'openai');
+});
+
 test('a new key replaces an unreadable locked record instead of dead-ending Done', () => {
   const userData = temporaryUserData();
   const file = path.join(userData, 'volyx-lens-data.json');
