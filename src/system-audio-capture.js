@@ -89,6 +89,7 @@ function createSystemAudioCapture({
   projectDir = path.resolve(__dirname, '..'),
   spawnImpl = spawn,
   onPcm = () => {},
+  onDropped = () => {},
   onState = () => {},
   onUnexpectedExit = () => {},
   readyTimeoutMs = READY_TIMEOUT_MS,
@@ -162,6 +163,13 @@ function createSystemAudioCapture({
                   activeChild.kill('SIGTERM');
                   finishStart({ ok: false, reason });
                 }
+              } else if (event.event === 'dropped') {
+                // The helper reports PCM frames it had to discard under writer
+                // backpressure instead of silently losing audio. Forward the
+                // validated count so main can surface a transcript gap.
+                const count = Number.isInteger(event.count) && event.count > 0 ? event.count : 0;
+                const samples = Number.isInteger(event.samples) && event.samples > 0 ? event.samples : count * 480;
+                if (count > 0) onDropped({ count, samples });
               } else if (event.event === 'stopped') {
                 onState({ state: 'stopped' });
               }

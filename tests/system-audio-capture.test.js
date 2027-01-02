@@ -57,6 +57,25 @@ test('system-audio frame parser fails closed on malformed, out-of-order, or pre-
   assert.throws(() => parseFrames({ buffer: Buffer.alloc(0), lastSequence: null, ready: false }, Buffer.alloc(140000), handlers), /protocol_overflow/);
 });
 
+test('system-audio frame parser accepts dropped events between consecutive frames', () => {
+  const dropped = frame(TYPE_EVENT, { event: 'dropped', count: 3, samples: 1440 }, 0);
+  const ready = frame(TYPE_EVENT, { event: 'ready', format: { encoding: 's16le', sampleRate: 24000, channels: 1, frameSamples: 480 } }, 1);
+  const pcm = frame(TYPE_PCM, Buffer.alloc(960, 4), 2);
+  const state = { buffer: Buffer.alloc(0), lastSequence: null, ready: false };
+  const events = [];
+  const chunks = [];
+  const handlers = {
+    onEvent: (event) => { events.push(event); if (event.event === 'ready') state.ready = true; },
+    onPcm: (chunk) => chunks.push(chunk),
+  };
+  parseFrames(state, Buffer.concat([dropped, ready, pcm]), handlers);
+  assert.deepEqual(events.map((event) => event.event), ['dropped', 'ready']);
+  assert.equal(events[0].count, 3);
+  assert.equal(events[0].samples, 1440);
+  assert.equal(chunks.length, 1);
+  assert.equal(state.lastSequence, 2);
+});
+
 test('system-audio helper validation rejects missing executables', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'volyx-audio-'));
   const helper = path.join(dir, 'helper');
@@ -92,6 +111,32 @@ test('controller accepts canonical PCM only after ready and reports unexpected e
   assert.equal(states.at(-1).state, 'failed');
 });
 
+test('controller forwards dropped frame counts without failing the capture', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'volyx-audio-'));
+  const helper = path.join(dir, 'helper');
+  fs.writeFileSync(helper, '#!/bin/sh\n'); fs.chmodSync(helper, 0o755);
+  const child = fakeChild();
+  const chunks = []; const states = []; const dropped = []; const exits = [];
+  const controller = createSystemAudioCapture({
+    platform: 'darwin', helperPath: helper, spawnImpl: () => child,
+    onPcm: (chunk) => chunks.push(chunk), onDropped: (event) => dropped.push(event),
+    onState: (state) => states.push(state), onUnexpectedExit: (event) => exits.push(event),
+  });
+  const starting = controller.start();
+  child.stdout.write(frame(TYPE_EVENT, { event: 'starting', protocol: 1 }, 0));
+  child.stdout.write(frame(TYPE_EVENT, { event: 'ready', format: { encoding: 's16le', sampleRate: 24000, channels: 1, frameSamples: 480 } }, 1));
+  assert.deepEqual(await starting, { ok: true });
+  child.stdout.write(frame(TYPE_EVENT, { event: 'dropped', count: 3, samples: 1440 }, 2));
+  child.stdout.write(frame(TYPE_EVENT, { event: 'dropped', count: 2 }, 3));
+  child.stdout.write(frame(TYPE_EVENT, { event: 'dropped', count: 0, samples: 0 }, 4));
+  child.stdout.write(frame(TYPE_PCM, Buffer.alloc(960, 3), 5));
+  assert.deepEqual(dropped, [{ count: 3, samples: 1440 }, { count: 2, samples: 960 }]);
+  assert.equal(chunks.length, 1, 'PCM after a dropped report is still delivered');
+  assert.equal(states.at(-1).state, 'connected', 'a dropped report does not fail or stop capture');
+  assert.equal(exits.length, 0);
+  child.emit('close', 0, null);
+});
+
 test('renderer keeps macOS system PCM out of the preload boundary', () => {
   const root = path.resolve(__dirname, '..');
   const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
@@ -99,6 +144,9 @@ test('renderer keeps macOS system PCM out of the preload boundary', () => {
   const renderer = fs.readFileSync(path.join(root, 'renderer', 'renderer.js'), 'utf8');
   assert.match(main, /createSystemAudioCapture/);
   assert.match(main, /onPcm: \(pcm\) => \{ publishSystemAudioLevel\(pcm\); acceptPcm\('them', pcm\); \}/);
+  assert.match(main, /onDropped: \(\{ count, samples \}\) => \{/);
+  assert.match(main, /console\.log\(`\[system-audio\] dropped \$\{count\} PCM frame\(s\) under backpressure/);
+  assert.match(main, /send\('transcript:gap', \{ ts: Date\.now\(\), reason: 'system-audio-dropped', channels: \['them'\], durationMs \}\)/);
   assert.match(main, /now - lastSystemAudioLevelAt < 100/);
   assert.match(main, /Math\.min\(1, rms16\(pcm\) \/ 32768\)/);
   assert.match(preload, /'audio:level'/);
@@ -122,4 +170,10 @@ test('renderer keeps macOS system PCM out of the preload boundary', () => {
   assert.match(swift, /let stopLatch = stopped/);
   assert.match(swift, /DispatchQueue\.global\(\)\.async \{[\s\S]*stopLatch\.signal\(\)/);
   assert.doesNotMatch(swift, /DispatchQueue\.global\(\)\.async \{ \[weak self\]/);
+  assert.match(swift, /private struct FrameBackpressure/);
+  assert.match(swift, /"event": "dropped"/);
+  assert.match(swift, /func drain\(\)/);
+  assert.match(swift, /audioQueue\.sync \{\}/);
+  assert.match(swift, /writer\.drain\(\)/);
+  assert.doesNotMatch(swift, /usleep\(/, 'exit must drain the writer instead of sleeping');
 });

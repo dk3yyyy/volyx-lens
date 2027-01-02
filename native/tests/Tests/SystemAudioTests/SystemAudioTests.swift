@@ -1,4 +1,5 @@
 import XCTest
+import Dispatch
 @testable import TestableSystemAudio
 
 final class SystemAudioTests: XCTestCase {
@@ -244,6 +245,119 @@ final class SystemAudioTests: XCTestCase {
     func testIsValidPCMFrameSize_Empty_ReturnsFalse() {
         let data = Data()
         XCTAssertFalse(isValidPCMFrameSize(data))
+    }
+
+    // MARK: - Frame Backpressure and Drop Reporting Tests
+
+    func testFrameBackpressure_RefusesAndCountsFramesBeyondQueueLimit() {
+        var backpressure = FrameBackpressure()
+        for _ in 0..<SystemAudioConstants.maxQueuedFrames {
+            XCTAssertTrue(backpressure.reserve())
+        }
+        XCTAssertEqual(backpressure.queued, SystemAudioConstants.maxQueuedFrames)
+        XCTAssertEqual(backpressure.dropped, 0)
+
+        // Backpressure: the writer queue is saturated, so new frames are refused.
+        XCTAssertFalse(backpressure.reserve())
+        XCTAssertFalse(backpressure.reserve())
+        XCTAssertEqual(backpressure.dropped, 2)
+        XCTAssertEqual(backpressure.queued, SystemAudioConstants.maxQueuedFrames)
+
+        // The report drains once and resets so counts are not emitted twice.
+        XCTAssertEqual(backpressure.takeDropped(), 2)
+        XCTAssertEqual(backpressure.takeDropped(), 0)
+        XCTAssertEqual(backpressure.dropped, 0)
+
+        // Once a slot frees up, the next frame is accepted and a new drop is counted.
+        backpressure.release()
+        XCTAssertTrue(backpressure.reserve())
+        XCTAssertFalse(backpressure.reserve())
+        XCTAssertEqual(backpressure.takeDropped(), 1)
+    }
+
+    func testFrameBackpressure_ReleaseNeverGoesNegative() {
+        var backpressure = FrameBackpressure()
+        backpressure.release()
+        XCTAssertEqual(backpressure.queued, 0)
+        XCTAssertTrue(backpressure.reserve())
+    }
+
+    func testDroppedEventPayload_ReportsFrameAndSampleCounts() {
+        let payload = droppedEventPayload(count: 3)
+        XCTAssertEqual(payload["event"] as? String, "dropped")
+        XCTAssertEqual(payload["count"] as? Int, 3)
+        XCTAssertEqual(payload["samples"] as? Int, 3 * SystemAudioConstants.frameSamples)
+        XCTAssertNotNil(serializeToJSON(payload))
+    }
+
+    func testFrameWriterReportsDroppedFramesInOrderAndDrainsAllFrames() {
+        let started = DispatchSemaphore(value: 0)
+        let unblock = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var frames: [Data] = []
+        var isFirstWrite = true
+        let writer = TestableFrameWriter { frame in
+            lock.lock()
+            frames.append(frame)
+            let blockFirst = isFirstWrite
+            isFirstWrite = false
+            lock.unlock()
+            if blockFirst {
+                started.signal()
+                unblock.wait()
+            }
+        }
+
+        let pcmFrame = Data(repeating: 0x11, count: SystemAudioConstants.frameBytes)
+        writer.pcm(pcmFrame)
+        XCTAssertEqual(started.wait(timeout: .now() + 5), .success, "the writer queue starts processing")
+        // One frame is mid-write; fill the remaining queue slots.
+        for _ in 1..<SystemAudioConstants.maxQueuedFrames {
+            writer.pcm(pcmFrame)
+        }
+        // Frames past the queue limit are counted for a dropped event.
+        for _ in 0..<3 {
+            writer.pcm(pcmFrame)
+        }
+        writer.event(["event": "stopped", "reason": "requested"])
+        unblock.signal()
+        writer.drain()
+
+        lock.lock()
+        let written = frames
+        lock.unlock()
+        XCTAssertEqual(written.count, SystemAudioConstants.maxQueuedFrames + 2, "PCM + dropped + stopped")
+
+        var pcmCount = 0
+        var droppedEvent: [String: Any]?
+        var stoppedEvent: [String: Any]?
+        for (index, frame) in written.enumerated() {
+            guard let header = parseFrameHeader(frame) else {
+                XCTFail("frame \(index) is malformed")
+                return
+            }
+            XCTAssertEqual(header.sequence, UInt32(index), "sequence numbers stay consecutive")
+            if header.type == SystemAudioFrameType.pcm.rawValue {
+                pcmCount += 1
+                continue
+            }
+            let payload = Data(frame.dropFirst(16))
+            let event = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
+            switch event?["event"] as? String {
+            case "dropped":
+                XCTAssertNil(stoppedEvent, "the drop report must be written before the terminal event")
+                droppedEvent = event
+            case "stopped":
+                stoppedEvent = event
+            default:
+                XCTFail("unexpected event frame at index \(index)")
+            }
+        }
+        XCTAssertEqual(pcmCount, SystemAudioConstants.maxQueuedFrames)
+        XCTAssertEqual(droppedEvent?["count"] as? Int, 3)
+        XCTAssertEqual(droppedEvent?["samples"] as? Int, 3 * SystemAudioConstants.frameSamples)
+        XCTAssertEqual(stoppedEvent?["reason"] as? String, "requested")
+        XCTAssertEqual(written.last.flatMap { parseFrameHeader($0)?.type }, SystemAudioFrameType.event.rawValue)
     }
 
     // MARK: - Stop Command Parsing Tests
