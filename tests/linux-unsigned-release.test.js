@@ -25,7 +25,7 @@ test('the AppImage is smoke launched, hashed, attested and shipped with an SBOM'
   assert.match(workflow, /VOLYX_LENS_RENDERER_READY/);
   assert.match(workflow, /createHash\('sha256'\)/);
   assert.match(workflow, /npm sbom --sbom-format cyclonedx/);
-  assert.match(workflow, /actions\/attest-build-provenance@v2/);
+  assert.match(workflow, /actions\/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be/);
   assert.match(workflow, /attestations: write/);
 });
 

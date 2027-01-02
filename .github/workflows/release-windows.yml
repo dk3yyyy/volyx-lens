@@ -6,7 +6,7 @@ on:
       tag:
         description: Release tag to rebuild
         required: true
-        default: v0.8.0
+        default: v0.9.0
   push:
 
     tags:
@@ -52,10 +52,12 @@ jobs:
           node-version: 22
           cache: npm
       - name: Verify tag matches package version
-        run: test "${{ inputs.tag || github.ref_name }}" = "v$(node -p "require('./package.json').version")"
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: test "$RELEASE_TAG" = "v$(node -p "require('./package.json').version")"
         shell: bash
       - name: Cache Electron downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             ~/.cache/electron
@@ -117,7 +119,6 @@ jobs:
           CSC_LINK_VALUE: ${{ secrets.WINDOWS_CSC_LINK }}
           ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
           ELECTRON_BUILDER_BINARIES_MIRROR: https://npmmirror.com/mirrors/electron-builder-binaries/
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           npm pkg set "build.publish[0].channel=latest"
           # Only a signed installer may advertise itself as self-updating. Without a
@@ -234,8 +235,9 @@ jobs:
       - name: Publish immutable GitHub release assets
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$RELEASE_TAG"
           if gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Volyx Lens $TAG" --generate-notes; then
             echo "Release created by this workflow."

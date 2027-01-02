@@ -6,7 +6,7 @@ on:
       tag:
         description: Release tag to rebuild
         required: true
-        default: v0.8.0
+        default: v0.9.0
   push:
 
     tags:
@@ -38,7 +38,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           # Manual rebuilds build current main so they include CI and packaging
           # fixes; the requested tag is only the release target.
@@ -49,14 +49,16 @@ jobs:
         run: |
           git fetch origin main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
           node-version: 22
           cache: npm
       - name: Verify tag matches package version
-        run: test "${{ inputs.tag || github.ref_name }}" = "v$(node -p "require('./package.json').version")"
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: test "$RELEASE_TAG" = "v$(node -p "require('./package.json').version")"
       - name: Cache Electron downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             ~/.cache/electron
@@ -162,17 +164,17 @@ jobs:
           node scripts/verify-release-assets.js --platform darwin --dir dist --signed --arch "${{ matrix.arch }}"
           npm sbom --sbom-format cyclonedx > "dist/volyx-lens-${{ matrix.arch }}.cdx.json"
       - name: Attest build provenance
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
           subject-path: |
             dist/*-${{ matrix.arch }}.zip
             dist/*-${{ matrix.arch }}.dmg
       - name: Attest signed archive SBOM
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
           subject-path: dist/*-${{ matrix.arch }}.zip
           sbom-path: dist/volyx-lens-${{ matrix.arch }}.cdx.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: volyx-lens-macos-${{ matrix.arch }}
           path: |
@@ -191,7 +193,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
           pattern: volyx-lens-macos-*
           path: dist
@@ -199,8 +201,9 @@ jobs:
       - name: Publish immutable GitHub release assets
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$RELEASE_TAG"
           if gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Volyx Lens $TAG" --generate-notes; then
             echo "Release created by this workflow."
