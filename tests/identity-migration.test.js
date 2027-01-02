@@ -170,3 +170,48 @@ test('a legacy secret is left alone when the destination copy is refused', () =>
   assert.equal(fs.existsSync(path.join(currentUserData, 'volyx-lens-data.json')), false);
   assert.equal(fs.readFileSync(path.join(legacyUserData, 'volyx-lens-data.json'), 'utf8'), original);
 });
+
+test('legacy secrets stay untouched when an existing destination is unusable', () => {
+  const cases = [
+    ['a directory', (destination) => fs.mkdirSync(destination)],
+    ['a symlink', (destination, root) => {
+      const target = path.join(root, 'elsewhere.json');
+      fs.writeFileSync(target, '{"provider":"azure"}');
+      fs.symlinkSync(target, destination);
+    }],
+    ['broken JSON', (destination) => fs.writeFileSync(destination, '{"provider":', { mode: 0o600 })],
+  ];
+  for (const [label, prepare] of cases) {
+    const root = temporaryRoot();
+    const legacyUserData = path.join(root, 'volyx-lens');
+    const currentUserData = path.join(root, 'Volyx Lens');
+    fs.mkdirSync(legacyUserData, { recursive: true });
+    fs.mkdirSync(currentUserData, { recursive: true });
+    const original = JSON.stringify({ provider: 'openai', apiKeys: { openai: 'sk-PLAINTEXT-KEY' } });
+    const legacyFile = path.join(legacyUserData, 'volyx-lens-data.json');
+    fs.writeFileSync(legacyFile, original, { mode: 0o600 });
+    prepare(path.join(currentUserData, 'volyx-lens-data.json'), root);
+
+    const result = migrateLegacyUserData({ legacyUserData, currentUserData });
+    assert.deepEqual(result.migrated, [], label);
+    assert.deepEqual(result.scrubbed, [], `${label}: legacy secrets are not erased`);
+    assert.equal(fs.readFileSync(legacyFile, 'utf8'), original, `${label}: legacy file is untouched`);
+  }
+});
+
+test('an oversized legacy file is not read or scrubbed when the destination already exists', () => {
+  const root = temporaryRoot();
+  const legacyUserData = path.join(root, 'volyx-lens');
+  const currentUserData = path.join(root, 'Volyx Lens');
+  fs.mkdirSync(legacyUserData, { recursive: true });
+  fs.mkdirSync(currentUserData, { recursive: true });
+  const legacyFile = path.join(legacyUserData, 'volyx-lens-data.json');
+  const oversized = JSON.stringify({ apiKeys: { openai: 'sk-PLAINTEXT-KEY' }, padding: 'x'.repeat(2048) });
+  fs.writeFileSync(legacyFile, oversized, { mode: 0o600 });
+  fs.writeFileSync(path.join(currentUserData, 'volyx-lens-data.json'), '{"provider":"openai"}', { mode: 0o600 });
+
+  const result = migrateLegacyUserData({ legacyUserData, currentUserData, maxBytes: 1024 });
+  assert.deepEqual(result.migrated, []);
+  assert.deepEqual(result.scrubbed, []);
+  assert.equal(fs.readFileSync(legacyFile, 'utf8'), oversized, 'the oversized file is left untouched');
+});
