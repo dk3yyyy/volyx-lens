@@ -19,7 +19,16 @@ const context = {
   Number,
 };
 vm.runInNewContext(source, context);
-const { StreamingLinearResampler } = moduleStub.exports;
+const { StreamingLinearResampler, downmixChannels } = moduleStub.exports;
+
+test('stereo worklet input is downmixed to mono before resampling', () => {
+  const left = new Float32Array([0.5, 0.25, -0.5, 1]);
+  const right = new Float32Array([-0.5, 0.75, 0.5, 0]);
+  assert.deepEqual(Array.from(downmixChannels([left, right])), [0, 0.5, 0, 0.5]);
+  assert.equal(downmixChannels([left]), left, 'a mono input passes through unchanged');
+  assert.equal(downmixChannels([]), null);
+  assert.match(source, /const input = downmixChannels\(inputs\[0\]\);/);
+});
 
 function resample(sourceRate, targetRate, seconds = 1) {
   const resampler = new StreamingLinearResampler(sourceRate, targetRate);
