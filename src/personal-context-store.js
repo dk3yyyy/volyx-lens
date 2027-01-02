@@ -127,6 +127,10 @@ function createPersonalContextStore({ userDataPath, safeStorage }) {
   function summary() {
     load();
     const securityStatus = vault.getSecurityStatus();
+    // Even when safeStorage works now, the saved file can still be the legacy
+    // plaintext record: either its upgrade failed or a damaged document blocked
+    // the rewrite. Never describe that file as encrypted.
+    const plaintextRemains = !!(persistedRecord && persistedRecord.mode === 'plaintext-fallback');
     const persistedValues = persistedRecord && persistedRecord.values && typeof persistedRecord.values === 'object' ? persistedRecord.values : {};
     const warning = loadError
       ? (loadError.code === 'personal_context_document_unreadable'
@@ -135,6 +139,9 @@ function createPersonalContextStore({ userDataPath, safeStorage }) {
       : plaintextUpgradeFailed
         ? 'The saved personal context is still in plaintext because the secure rewrite failed. Restart Volyx Lens or save a change to retry.'
         : securityStatus.warning;
+    const plaintextWarning = plaintextRemains && !/plaintext/i.test(warning || '')
+      ? `${warning ? `${warning} ` : ''}The saved file still contains plaintext data.`
+      : warning;
     return {
       documents: Object.fromEntries(KINDS.map((kind) => {
         const document = documents[kind];
@@ -149,9 +156,9 @@ function createPersonalContextStore({ userDataPath, safeStorage }) {
           preview: document.text.slice(0, 500),
         } : { present: lockedPresent, enabled: false, name: lockedPresent ? 'Saved document' : '' }];
       })),
-      secure: vault.isSecure() && !locked && !plaintextUpgradeFailed,
-      backend: locked ? 'locked-safeStorage' : (plaintextUpgradeFailed ? 'plaintext-fallback' : vault.backend()),
-      warning,
+      secure: vault.isSecure() && !locked && !plaintextRemains && !plaintextUpgradeFailed,
+      backend: locked ? 'locked-safeStorage' : ((plaintextRemains || plaintextUpgradeFailed) ? 'plaintext-fallback' : vault.backend()),
+      warning: plaintextWarning,
       locked,
     };
   }

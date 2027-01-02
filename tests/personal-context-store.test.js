@@ -188,7 +188,10 @@ test('a damaged stored document blocks rewrites and keeps the original file inta
   const summary = store.getSummary();
   assert.equal(summary.documents.resume.present, true, 'the intact document stays readable');
   assert.equal(summary.documents.jobDescription.present, false);
+  assert.equal(summary.secure, false, 'the unrewritten plaintext record is not reported as encrypted');
+  assert.equal(summary.backend, 'plaintext-fallback');
   assert.match(summary.warning, /could not be read/i);
+  assert.match(summary.warning, /plaintext/i);
   assert.match(summary.warning, /restart Volyx Lens/i);
   assert.throws(() => store.importDocument('jobDescription', { name: 'jd.txt', text: 'Replacement role' }), /restart Volyx Lens/i);
   assert.equal(fs.readFileSync(file, 'utf8'), original, 'the plaintext record is not rewritten and the damaged document is not erased');
