@@ -58,6 +58,17 @@ test('bounded splitter caps chunks before materializing when the budget is tiny'
   assert.equal(chunks.join(''), text);
 });
 
+test('bounded splitter caps chunks even when natural boundaries cut early', () => {
+  for (const separator of ['\n', ' ']) {
+    const text = ('x'.repeat(30) + separator).repeat(6500);
+    const chunks = splitBounded(text, 1);
+    assert.ok(chunks.length > 1);
+    assert.ok(chunks.length <= MAX_RECAP_SPLIT_CHUNKS, `${JSON.stringify(separator)} split produced ${chunks.length} chunks`);
+    assert.ok(chunks.every((chunk) => chunk.length > 0));
+    assert.equal(chunks.join('').replace(/\s+/g, ''), text.replace(/\s+/g, ''));
+  }
+});
+
 test('evenlySample handles a single sampled part and non-positive maximums', () => {
   const chunks = ['first', 'second', 'third'];
   assert.deepEqual(evenlySample(chunks, 1), ['first']);

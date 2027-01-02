@@ -6,6 +6,10 @@ const MAX_RECAP_CHUNKS = 12;
 // or a single sampled part. These keep the work finite and predictable.
 const MAX_RECAP_SPLIT_CHUNKS = 4096;
 const MIN_RECAP_CHUNK_CHARACTERS = 1;
+// Natural-boundary cuts are accepted from this fraction of the budget upward.
+// The chunk-count cap below has to account for the shorter cuts, or a
+// newline-heavy transcript can still produce more chunks than the cap.
+const RECAP_NATURAL_BOUNDARY_RATIO = 0.6;
 
 function positiveInteger(value, fallback) {
   const number = Math.floor(Number(value));
@@ -32,13 +36,15 @@ function splitBounded(text, maxCharacters) {
   // Raise the effective budget when the transcript would otherwise need more
   // than MAX_RECAP_SPLIT_CHUNKS chunks, so a tiny budget cannot materialize
   // millions of strings only for evenlySample() to discard almost all of them.
-  const budget = Math.max(requested, Math.ceil(source.length / MAX_RECAP_SPLIT_CHUNKS));
+  // Each cut consumes at least RECAP_NATURAL_BOUNDARY_RATIO of the budget, so
+  // sizing the budget for that worst case keeps the chunk count within the cap.
+  const budget = Math.max(requested, Math.ceil(source.length / (MAX_RECAP_SPLIT_CHUNKS * RECAP_NATURAL_BOUNDARY_RATIO)));
   const chunks = [];
   let remaining = source;
   while (remaining.length > budget) {
     let cut = remaining.lastIndexOf('\n', budget);
-    if (cut < budget * 0.6) cut = remaining.lastIndexOf(' ', budget);
-    if (cut < budget * 0.6) cut = budget;
+    if (cut < budget * RECAP_NATURAL_BOUNDARY_RATIO) cut = remaining.lastIndexOf(' ', budget);
+    if (cut < budget * RECAP_NATURAL_BOUNDARY_RATIO) cut = budget;
     // Always advance at least one character, even for pathological input.
     if (!(cut > 0)) cut = 1;
     const chunk = remaining.slice(0, cut).trim();
