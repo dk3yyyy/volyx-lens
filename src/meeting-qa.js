@@ -21,13 +21,15 @@ const STOP_WORDS = new Set([
 const MEETING_QA_SYSTEM =
   'You are Volyx Lens. Answer the question using only the supplied excerpts from this saved meeting transcript. ' +
   'Cite each excerpt you rely on with its time and turn reference, without the speaker name (for example [14:05:12 #41]), after the claim it supports. ' +
-  'Only cite references that appear in the excerpts. ' +
+  'Only cite references that appear in the excerpts, using the turn number shown on that excerpt line. ' +
+  'Quote only words that appear in the excerpts, never from memory. ' +
   'If the excerpts do not contain the answer, say so plainly and name what is missing. ' +
   'Do not invent decisions, names, numbers, owners, or action items. Keep the answer short and direct. ' +
   'Write plain text only: no bold, italics, headings, bullets, or code fences.';
 
 const WORD_PATTERN = /[\p{L}\p{N}][\p{L}\p{N}'_-]*/gu;
 const CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+const CITATION_PATTERN = /\[((?:\d{2}:){2}\d{2}|--:--:--)(?: #(\d+))?(?: (?:You|Them))?\]/g;
 
 function tokenize(text) {
   const tokens = [];
@@ -86,6 +88,70 @@ function formatExcerpts(turns) {
       return `[${formatClock(turn.ts)} #${turn.ordinal} ${speakerLabel(turn.channel)}] ${text}`;
     })
     .join('\n');
+}
+
+/**
+ * Keep only the citations that identify an excerpt the provider was given.
+ * The model writes its references as text, so a bracket it produced is not
+ * evidence on its own: an invented clock, a missing turn number, or a real
+ * turn that was not selected for this question all have to be removed before
+ * the answer reaches the renderer. Valid references are rewritten to the
+ * canonical `[time #turn]` form so a clock-only reference that happens to be
+ * unique still targets the right turn when clicked.
+ */
+function groundMeetingAnswer(answer, turns) {
+  const text = String(answer || '');
+  const readable = cleanTurns(turns);
+  const byOrdinal = new Map();
+  const byClock = new Map();
+  for (const turn of readable) {
+    byOrdinal.set(turn.ordinal, turn);
+    const clock = formatClock(turn.ts);
+    if (!byClock.has(clock)) byClock.set(clock, []);
+    byClock.get(clock).push(turn);
+  }
+  const parts = [];
+  const citations = [];
+  let removed = 0;
+  let last = 0;
+  const pattern = new RegExp(CITATION_PATTERN.source, 'g');
+  let match;
+  while ((match = pattern.exec(text))) {
+    if (match.index > last) parts.push(text.slice(last, match.index));
+    const clock = match[1];
+    const turnNumber = match[2] !== undefined ? Number(match[2]) : null;
+    let resolved = null;
+    if (turnNumber !== null) {
+      const turn = byOrdinal.get(turnNumber);
+      if (turn && formatClock(turn.ts) === clock) resolved = turn;
+    } else if (clock !== '--:--:--') {
+      const matches = byClock.get(clock) || [];
+      if (matches.length === 1) resolved = matches[0];
+    }
+    if (resolved) {
+      const canonicalClock = formatClock(resolved.ts);
+      parts.push(`[${canonicalClock} #${resolved.ordinal}]`);
+      citations.push({ clock: canonicalClock, ordinal: resolved.ordinal });
+    } else {
+      removed += 1;
+      // Drop the space that separated the unsupported reference from its claim
+      // so removal does not leave "Friday ." behind, but keep it when the next
+      // character starts a word or "Friday [bad]at noon" becomes "Fridayat
+      // noon". If the reference sat between two words with no space, keep them
+      // apart.
+      const previous = parts.length ? parts[parts.length - 1] : '';
+      const after = text[pattern.lastIndex] || '';
+      if (typeof previous === 'string' && /[ \t]+$/.test(previous)) {
+        if (!/[\p{L}\p{N}]/u.test(after)) parts[parts.length - 1] = previous.replace(/[ \t]+$/, '');
+      } else {
+        const before = match.index > 0 ? text[match.index - 1] : '';
+        if (/[\p{L}\p{N}]/u.test(before) && /[\p{L}\p{N}]/u.test(after)) parts.push(' ');
+      }
+    }
+    last = pattern.lastIndex;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return { text: parts.join(''), removed, citations };
 }
 
 function buildChunks(turns) {
@@ -199,6 +265,7 @@ module.exports = {
   MEETING_QA_SYSTEM,
   formatClock,
   formatExcerpts,
+  groundMeetingAnswer,
   selectExcerpts,
   buildMeetingQuestionPrompt,
 };

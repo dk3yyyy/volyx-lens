@@ -62,7 +62,7 @@ const { detectQuestion, estimateQuestionConfidence } = require('./src/question-d
 const { createAutoAssistPolicy } = require('./src/auto-assist');
 const { planMeetingRecap, transcriptText } = require('./src/meeting-recap');
 const { meetingFilename, formatMeetingRecord, resolveTurns } = require('./src/meeting-notes');
-const { DEFAULT_MAX_CHARS, MEETING_QA_SYSTEM, MAX_QUESTION_CHARACTERS, selectExcerpts, buildMeetingQuestionPrompt } = require('./src/meeting-qa');
+const { DEFAULT_MAX_CHARS, MEETING_QA_SYSTEM, MAX_QUESTION_CHARACTERS, selectExcerpts, buildMeetingQuestionPrompt, groundMeetingAnswer } = require('./src/meeting-qa');
 const { planCleanBatches, buildCleanPrompt, parseCleanBatch, cleanedTextsFrom, CLEAN_SYSTEM_PROMPT } = require('./src/transcript-cleanup');
 const { buildSttVocab, buildSttTermList } = require('./src/transcript-hygiene');
 const { parseNotes } = require('./src/notes');
@@ -3933,10 +3933,17 @@ async function askMeetingRecord(id, options = {}) {
       },
     });
     if (!isCurrent()) return { ok: false, code: 'canceled' };
+    // A bracket the model wrote is not proof of anything. Check every
+    // reference against the excerpts that were actually sent and remove the
+    // ones it cannot support, so a made-up clock or turn never becomes a
+    // clickable citation. The renderer repeats the turn/clock check as a
+    // second line of defence.
+    const grounded = groundMeetingAnswer(normalizeAnswerText(fullAnswer), plan.excerpts);
     return {
       ok: true,
       id: record.id,
-      text: normalizeAnswerText(fullAnswer),
+      text: grounded.text.trim(),
+      droppedCitations: grounded.removed,
       coverage: plan.coverage,
       truncated: plan.truncated,
       sourceCount: plan.selectedTurns,

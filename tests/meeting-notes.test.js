@@ -205,7 +205,7 @@ test('preload exposes export and recap without a side-channel beyond allowed eve
   assert.match(preload, /'history:recap-token'/);
 });
 test('cited meeting questions are a trusted IPC route with their own token event', () => {
-  assert.match(main, /const \{ DEFAULT_MAX_CHARS, MEETING_QA_SYSTEM, MAX_QUESTION_CHARACTERS, selectExcerpts, buildMeetingQuestionPrompt \} = require\('\.\/src\/meeting-qa'\)/);
+  assert.match(main, /const \{ DEFAULT_MAX_CHARS, MEETING_QA_SYSTEM, MAX_QUESTION_CHARACTERS, selectExcerpts, buildMeetingQuestionPrompt, groundMeetingAnswer \} = require\('\.\/src\/meeting-qa'\)/);
   assert.match(main, /async function askMeetingRecord\(id, options = \{\}\)/);
   assert.match(main, /handleTrusted\('history:ask'/);
   assert.match(main, /send\('history:ask-token'/);
@@ -215,6 +215,10 @@ test('cited meeting questions are a trusted IPC route with their own token event
   const askBody = main.slice(main.indexOf('async function askMeetingRecord('), main.indexOf('async function cleanMeetingTranscript('));
   assert.match(askBody, /if \(activeHistoryJob\) return \{ ok: false, code: 'history_busy', message: historyJobBusyMessage\(\) \};/, 'the ask route itself refuses a second history job');
   assert.match(askBody, /selectExcerpts\(resolveTurns\(record\)\.turns, question, \{ maxChars: excerptBudget \}\)/);
+  assert.match(askBody, /const grounded = groundMeetingAnswer\(normalizeAnswerText\(fullAnswer\), plan\.excerpts\);/);
+  assert.match(askBody, /text: grounded\.text\.trim\(\)/);
+  assert.match(askBody, /droppedCitations: grounded\.removed/);
+  assert.match(askBody, /UNTRUSTED_INPUT_RULE/);
   assert.match(main, /function abortActiveAskJob\(\)/);
   assert.match(main, /handleTrusted\('history:abort-ask'/);
   assert.match(preload, /historyAbortAsk: \(\) => ipcRenderer\.invoke\('history:abort-ask'\)/);
