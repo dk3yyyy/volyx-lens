@@ -502,12 +502,32 @@ function recordNotifiedUpdateKey(key) {
   return data.notifiedUpdateKeys;
 }
 
+function removeNotifiedUpdateKey(key) {
+  const settings = load();
+  const current = settings.notifiedUpdateKeys;
+  const target = String(key == null ? '' : key);
+  if (!target) return current;
+  const next = current.filter((value) => value !== target);
+  if (next.length === current.length) return current;
+  const previous = data;
+  data = clone(data);
+  data.notifiedUpdateKeys = next;
+  try {
+    save();
+  } catch (error) {
+    data = previous;
+    throw error;
+  }
+  return data.notifiedUpdateKeys;
+}
+
 module.exports = {
   getSettings() { unlockDeferredCredentials(); return load(); },
   getPublicSettings: () => publicSettings(),
   unlockDeferredCredentials,
   setSettings,
   recordNotifiedUpdateKey,
+  removeNotifiedUpdateKey,
   updateSettingsAndApiKeys,
   updateApiKeys,
   clearApiKey(name) { return updateApiKeys({ [name]: '' }); },

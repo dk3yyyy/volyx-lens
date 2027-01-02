@@ -702,3 +702,14 @@ test('a persisted update-key list of the wrong shape or with unknown keys is ign
   }, null, 2), { mode: 0o600 });
   assert.deepEqual(loadStore(userData).getSettings().notifiedUpdateKeys, ['ready:0.8.0'], 'only valid keys survive');
 });
+
+test('a failed update notification can remove its announced key from disk', () => {
+  const userData = temporaryUserData();
+  const store = loadStore(userData);
+  store.recordNotifiedUpdateKey('available:0.3.0');
+  store.recordNotifiedUpdateKey('ready:0.3.0');
+  assert.deepEqual(store.getSettings().notifiedUpdateKeys, ['available:0.3.0', 'ready:0.3.0']);
+  store.removeNotifiedUpdateKey('available:0.3.0');
+  assert.deepEqual(store.getSettings().notifiedUpdateKeys, ['ready:0.3.0']);
+  assert.deepEqual(loadStore(userData).getSettings().notifiedUpdateKeys, ['ready:0.3.0']);
+});

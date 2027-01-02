@@ -547,10 +547,23 @@ function showUpdateNotification(notice) {
     return false;
   }
   if (!policy.show) return false;
+  let notification = null;
   try {
-    const notification = new Notification({ title: notice.title, body: notice.body, silent: policy.silent });
+    notification = new Notification({ title: notice.title, body: notice.body, silent: policy.silent });
+    let failed = false;
     liveUpdateNotifications.add(notification);
     notification.on('close', () => liveUpdateNotifications.delete(notification));
+    notification.on('failed', (_event, error) => {
+      // Electron reports native notification failure asynchronously; a failed
+      // banner must not consume the version's only announcement.
+      failed = true;
+      liveUpdateNotifications.delete(notification);
+      if (notice.key) {
+        notifiedUpdateKeys.delete(notice.key);
+        unpersistAnnouncedUpdateKey(notice.key);
+      }
+      console.log('[update] notification failed', error && error.message ? String(error.message).slice(0, 120) : 'unknown');
+    });
     // The notification is the only surface that can reach the user while the
     // overlay is hidden behind another app, so clicking it has to land somewhere
     // useful: the Updates pane, focused.
@@ -561,8 +574,9 @@ function showUpdateNotification(notice) {
       send('update:open', { kind: notice.kind, version: notice.version });
     });
     notification.show();
-    return true;
+    return !failed;
   } catch (error) {
+    if (notification) liveUpdateNotifications.delete(notification);
     console.log('[update] notification failed', error && error.message ? String(error.message).slice(0, 120) : 'unknown');
     return false;
   }
@@ -576,6 +590,14 @@ function persistAnnouncedUpdateKey(key) {
     store.recordNotifiedUpdateKey(key);
   } catch (error) {
     console.log('[update] could not persist announced version', error && error.message ? String(error.message).slice(0, 120) : 'unknown');
+  }
+}
+
+function unpersistAnnouncedUpdateKey(key) {
+  try {
+    store.removeNotifiedUpdateKey(key);
+  } catch (error) {
+    console.log('[update] could not clear failed announcement', error && error.message ? String(error.message).slice(0, 120) : 'unknown');
   }
 }
 
