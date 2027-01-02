@@ -14,19 +14,50 @@
   }
 
   // Non-overlapping occurrences, left to right. Uses indexOf on lowercased
-  // copies so no character in the query can become a pattern.
+  // copies so no character in the query can become a pattern, then maps the
+  // folded offsets back to the original string: lowercasing `İ` expands to two
+  // UTF-16 units, which used to shift every later highlight/count boundary.
   function findMatches(text, query) {
     const needle = normalizeQuery(query).toLowerCase();
     const source = String(text == null ? '' : text);
     if (!needle) return [];
-    const haystack = source.toLowerCase();
+    // Use whole-string lowercasing so context-sensitive rules (final sigma:
+    // "ΟΣ" -> "ος", not "οσ") match exactly as before. The per-character walk
+    // only builds the folded-offset -> original-offset map; when the lengths
+    // agree the whole-string result is used directly.
+    const whole = source.toLowerCase();
+    const unitStart = [];
+    const unitEnd = [];
+    let originalIndex = 0;
+    let foldedLength = 0;
+    for (const character of source) {
+      const folded = character.toLowerCase();
+      for (let unit = 0; unit < folded.length; unit += 1) {
+        unitStart.push(originalIndex);
+        unitEnd.push(originalIndex + character.length);
+      }
+      originalIndex += character.length;
+      foldedLength += folded.length;
+    }
+    let haystack = whole;
+    if (foldedLength !== whole.length) {
+      haystack = '';
+      for (const character of source) haystack += character.toLowerCase();
+    }
     const matches = [];
     let from = 0;
+    let previousEnd = -1;
     while (from <= haystack.length - needle.length) {
       const index = haystack.indexOf(needle, from);
       if (index === -1) break;
-      matches.push({ start: index, end: index + needle.length });
       from = index + needle.length;
+      const start = unitStart[index];
+      const end = unitEnd[from - 1];
+      // A single original character can fold into several units that contain
+      // more than one match; keep only non-overlapping spans of the original.
+      if (start === undefined || end === undefined || start < previousEnd) continue;
+      matches.push({ start, end });
+      previousEnd = end;
     }
     return matches;
   }

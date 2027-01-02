@@ -79,6 +79,44 @@ test('a non-matching query leaves the string as one unmatched segment', () => {
   assert.deepEqual(splitHighlight('', 'lazy'), []);
 });
 
+test('expanding case-folds keep match offsets and highlights on the original text', () => {
+  // `İ` lowercases to `i` + combining dot, so every offset after it used to
+  // drift by one and slice the wrong characters.
+  const source = 'İstanbul target and istanbul';
+  assert.deepEqual(findMatches(source, 'target'), [{ start: 9, end: 15 }], 'offsets after İ point at the original word');
+  assert.deepEqual(findMatches(source, 'istanbul'), [{ start: 20, end: 28 }]);
+  assert.deepEqual(findMatches(source, 'İstanbul'), [{ start: 0, end: 8 }], 'the expanding folded form still matches');
+  const segments = splitHighlight(source, 'İstanbul');
+  assert.equal(reconstruct(segments), source);
+  assert.deepEqual(segments.filter((segment) => segment.match).map((segment) => segment.text), ['İstanbul']);
+
+  const targetSegments = splitHighlight(source, 'target');
+  assert.equal(reconstruct(targetSegments), source);
+  assert.ok(targetSegments.some((segment) => segment.match && segment.text === 'target'));
+});
+
+test('overlapping folded matches never produce overlapping original highlights', () => {
+  const segments = splitHighlight('İİ', 'i');
+  assert.equal(reconstruct(segments), 'İİ');
+  assert.deepEqual(segments.filter((segment) => segment.match).map((segment) => segment.text), ['İ', 'İ']);
+  assert.deepEqual(findMatches('AİB', 'i'), [{ start: 1, end: 2 }]);
+
+  // A match that starts inside one character's expansion and ends inside the
+  // next must not emit two overlapping original spans.
+  assert.deepEqual(findMatches('İİİ', '\u0307i'), [{ start: 0, end: 2 }]);
+  const overlapping = splitHighlight('İİÜ', '\u0307i');
+  assert.equal(reconstruct(overlapping), 'İİÜ');
+  assert.deepEqual(overlapping.filter((segment) => segment.match).map((segment) => segment.text), ['İİ']);
+});
+
+test('whole-string lowercasing preserves the Greek final sigma', () => {
+  assert.deepEqual(findMatches('ΟΣ', 'ΟΣ'), [{ start: 0, end: 2 }]);
+  assert.deepEqual(findMatches('ΤΕΛΟΣ', 'τελος'), [{ start: 0, end: 5 }]);
+  const segments = splitHighlight('ΟΣ', 'ΟΣ');
+  assert.equal(reconstruct(segments), 'ΟΣ');
+  assert.deepEqual(segments.filter((segment) => segment.match).map((segment) => segment.text), ['ΟΣ']);
+});
+
 test('highlight segments always reconstruct the original text exactly', () => {
   const cases = [
     ['alpha beta alpha gamma ALPHA', 'alpha'],
