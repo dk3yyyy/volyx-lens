@@ -42,9 +42,9 @@ class VolyxLensPcmCaptureProcessor extends AudioWorkletProcessor {
   }
 
   process(inputs, outputs) {
-    const input = inputs[0] && inputs[0][0];
     const output = outputs[0] && outputs[0][0];
     if (output) output.fill(0);
+    const input = downmixChannels(inputs[0]);
     if (!input || !input.length) return true;
 
     const resampled = this.resampler.push(input);
@@ -74,6 +74,27 @@ class VolyxLensPcmCaptureProcessor extends AudioWorkletProcessor {
   }
 }
 
+// Downmix every channel to mono before resampling: reading inputs[0][0] alone
+// dropped the right channel of stereo loopback tracks and stereo microphones.
+function downmixChannels(channels) {
+  if (!channels || !channels.length) return null;
+  const frameLength = channels[0] ? channels[0].length : 0;
+  if (!frameLength) return null;
+  if (channels.length === 1) return channels[0];
+  const mono = new Float32Array(frameLength);
+  let channelCount = 0;
+  for (const channel of channels) {
+    if (!channel) continue;
+    channelCount += 1;
+    const length = Math.min(frameLength, channel.length);
+    for (let index = 0; index < length; index += 1) mono[index] += channel[index];
+  }
+  if (!channelCount) return null;
+  const scale = 1 / channelCount;
+  for (let index = 0; index < frameLength; index += 1) mono[index] *= scale;
+  return mono;
+}
+
 registerProcessor('volyx-lens-pcm-capture', VolyxLensPcmCaptureProcessor);
 
-if (typeof module !== 'undefined') module.exports = { StreamingLinearResampler };
+if (typeof module !== 'undefined') module.exports = { StreamingLinearResampler, downmixChannels };
