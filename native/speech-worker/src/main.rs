@@ -1436,13 +1436,12 @@ fn handle_request(
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let Some(stream) = streams.remove(channel) else {
-                return (
-                    id,
-                    Err((
-                        "speech_stream_not_started".to_string(),
-                        format!("No active speech stream for {channel}."),
-                    )),
-                );
+                // The entry may already have been pruned after its worker
+                // thread exited (for example when another channel started or a
+                // model loaded). Cleanup is idempotent: a channel with no
+                // active stream is already stopped, so JS can still finish or
+                // cancel every channel it tracks without a stop failure.
+                return (id, Ok(json!({ "finished": command == "stream-finish" })));
             };
             let command = if command == "stream-finish" {
                 StreamCommand::Finish
@@ -2224,5 +2223,49 @@ mod tests {
             // Kept until finish/cancel so cleanup stays idempotent.
             assert!(streams.contains_key("you"));
         }
+    }
+
+    #[test]
+    fn stream_finish_and_cancel_are_idempotent_after_a_dead_stream_was_pruned() {
+        for (command, finished) in [("stream-finish", true), ("stream-cancel", false)] {
+            let mut streams = std::collections::HashMap::new();
+            streams.insert("you".to_string(), finished_stream());
+            let mut current = None;
+            // Starting another channel prunes the dead "you" entry, just as a
+            // model load would while the JS client still tracks "you".
+            let start = serde_json::json!({
+                "id": 1,
+                "command": "stream-start",
+                "modelId": "fake",
+                "path": "/definitely-missing-volyx-model.gguf",
+                "channel": "them"
+            });
+            let (_, result) = call_with_streams(&start, &mut current, &mut streams);
+            assert_eq!(result.unwrap_err().0, "model_load_failed");
+            assert!(streams.is_empty(), "the dead you stream was pruned");
+
+            // Later cleanup for "you" must succeed instead of returning
+            // speech_stream_not_started, which JS would surface as a stop failure.
+            let cleanup = serde_json::json!({
+                "id": 2,
+                "command": command,
+                "channel": "you"
+            });
+            let (id, result) = call_with_streams(&cleanup, &mut current, &mut streams);
+            assert_eq!(id, Some(2));
+            assert_eq!(result, Ok(serde_json::json!({ "finished": finished })));
+            assert!(streams.is_empty());
+        }
+
+        // A cleanup request for a channel that never had a stream is also a no-op.
+        let mut streams = std::collections::HashMap::new();
+        let mut current = None;
+        let cleanup = serde_json::json!({
+            "id": 3,
+            "command": "stream-finish",
+            "channel": "you"
+        });
+        let (_, result) = call_with_streams(&cleanup, &mut current, &mut streams);
+        assert_eq!(result, Ok(serde_json::json!({ "finished": true })));
     }
 }
