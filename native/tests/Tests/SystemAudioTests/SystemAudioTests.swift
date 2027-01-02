@@ -456,11 +456,25 @@ final class SystemAudioTests: XCTestCase {
     func testStopLatch_WaiterReceivesRequestedStop() async {
         let latch = SystemAudioStopLatch()
         let waiter = Task { await latch.wait() }
+        await latch.waitUntilWaiterRegistered()
+        XCTAssertTrue(latch.hasRegisteredWaiter, "the waiter must be suspended before signalling")
         latch.signal(.requested)
         let reason = await waiter.value
         XCTAssertEqual(reason, .requested)
         XCTAssertTrue(reason.emitsStoppedEvent)
         XCTAssertEqual(reason.exitCode, 0)
+    }
+
+    func testStopLatch_WaiterReceivesFirstFatalReasonAndIgnoresLaterRequested() async {
+        let latch = SystemAudioStopLatch()
+        let waiter = Task { await latch.wait() }
+        await latch.waitUntilWaiterRegistered()
+        latch.signal(.fatal(.audioFormatFailed))
+        latch.signal(.requested)
+        let reason = await waiter.value
+        XCTAssertEqual(reason, .fatal(.audioFormatFailed))
+        XCTAssertFalse(reason.emitsStoppedEvent)
+        XCTAssertNotEqual(reason.exitCode, 0)
     }
 
     // MARK: - JSON Serialization Tests

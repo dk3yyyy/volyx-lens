@@ -46,8 +46,29 @@ public final class SystemAudioStopLatch: @unchecked Sendable {
     private let lock = NSLock()
     private var reason: SystemAudioStopReason?
     private var continuation: CheckedContinuation<SystemAudioStopReason, Never>?
+    private var waiterRegistered = false
+    private var waiterReady: [CheckedContinuation<Void, Never>] = []
 
     public init() {}
+
+    /// True once a caller is actually suspended in `wait()`. Test hook only;
+    /// the production latch does not expose it.
+    public var hasRegisteredWaiter: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return waiterRegistered
+    }
+
+    /// Suspends until a caller has registered its continuation, so a test can
+    /// signal the wake-up path instead of racing the already-signalled path.
+    public func waitUntilWaiterRegistered() async {
+        await withCheckedContinuation { pending in
+            lock.lock()
+            if waiterRegistered { lock.unlock(); pending.resume(); return }
+            waiterReady.append(pending)
+            lock.unlock()
+        }
+    }
 
     public func signal(_ reason: SystemAudioStopReason) {
         lock.lock()
@@ -64,7 +85,11 @@ public final class SystemAudioStopLatch: @unchecked Sendable {
             lock.lock()
             if let reason { lock.unlock(); pending.resume(returning: reason); return }
             continuation = pending
+            waiterRegistered = true
+            let ready = waiterReady
+            waiterReady = []
             lock.unlock()
+            for waiter in ready { waiter.resume() }
         }
     }
 }
