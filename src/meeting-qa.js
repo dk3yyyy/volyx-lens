@@ -135,14 +135,16 @@ function groundMeetingAnswer(answer, turns) {
     } else {
       removed += 1;
       // Drop the space that separated the unsupported reference from its claim
-      // so removal does not leave "Friday ." behind. If the reference sat
-      // between two words with no space, keep them apart.
+      // so removal does not leave "Friday ." behind, but keep it when the next
+      // character starts a word or "Friday [bad]at noon" becomes "Fridayat
+      // noon". If the reference sat between two words with no space, keep them
+      // apart.
       const previous = parts.length ? parts[parts.length - 1] : '';
+      const after = text[pattern.lastIndex] || '';
       if (typeof previous === 'string' && /[ \t]+$/.test(previous)) {
-        parts[parts.length - 1] = previous.replace(/[ \t]+$/, '');
+        if (!/[\p{L}\p{N}]/u.test(after)) parts[parts.length - 1] = previous.replace(/[ \t]+$/, '');
       } else {
         const before = match.index > 0 ? text[match.index - 1] : '';
-        const after = text[pattern.lastIndex] || '';
         if (/[\p{L}\p{N}]/u.test(before) && /[\p{L}\p{N}]/u.test(after)) parts.push(' ');
       }
     }

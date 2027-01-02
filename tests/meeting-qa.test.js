@@ -175,6 +175,8 @@ test('clock-only and untimed citations need an unambiguous reference', () => {
 test('removing a citation leaves readable prose and an empty answer stays empty', () => {
   const turns = citationTurns();
   assert.equal(groundMeetingAnswer('A[09:00:00 #9]B', turns).text, 'A B', 'removal keeps adjacent words apart');
+  assert.equal(groundMeetingAnswer('The deadline is Friday [09:00:00 #9]at noon.', turns).text, 'The deadline is Friday at noon.', 'a leading space is kept when the next character starts a word');
+  assert.equal(groundMeetingAnswer('The deadline is Friday [09:00:00 #9] at noon.', turns).text, 'The deadline is Friday at noon.');
   assert.equal(groundMeetingAnswer('The deadline is Friday [09:00:00 #9].', turns).text, 'The deadline is Friday.');
   assert.equal(groundMeetingAnswer('[09:00:00 #9]', turns).text, '', 'a sole invented citation cannot survive');
   assert.equal(groundMeetingAnswer('No citation here.', turns).removed, 0);
