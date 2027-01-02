@@ -171,3 +171,59 @@ test('a legacy plaintext record is scrubbed even when secure storage is unavaila
   assert.doesNotMatch(persisted, /Private employment history|plaintext-fallback/);
   assert.equal(JSON.parse(persisted).mode, 'memory-only');
 });
+
+test('a damaged stored document blocks rewrites and keeps the original file intact', () => {
+  const directory = temporaryDirectory();
+  const file = path.join(directory, 'personal-context.json');
+  const original = JSON.stringify({
+    version: 1,
+    mode: 'plaintext-fallback',
+    values: {
+      resume: JSON.stringify({ kind: 'resume', name: 'resume.txt', text: 'Private employment history', enabled: true }),
+      jobDescription: '{ not valid document json',
+    },
+  });
+  fs.writeFileSync(file, original, { mode: 0o600 });
+  const store = createPersonalContextStore({ userDataPath: directory, safeStorage: secureStorage() });
+  const summary = store.getSummary();
+  assert.equal(summary.documents.resume.present, true, 'the intact document stays readable');
+  assert.equal(summary.documents.jobDescription.present, false);
+  assert.match(summary.warning, /could not be read/i);
+  assert.match(summary.warning, /restart Volyx Lens/i);
+  assert.throws(() => store.importDocument('jobDescription', { name: 'jd.txt', text: 'Replacement role' }), /restart Volyx Lens/i);
+  assert.equal(fs.readFileSync(file, 'utf8'), original, 'the plaintext record is not rewritten and the damaged document is not erased');
+});
+
+test('a failed plaintext upgrade reports the remaining plaintext until a save succeeds', () => {
+  const directory = temporaryDirectory();
+  const file = path.join(directory, 'personal-context.json');
+  const original = JSON.stringify({
+    version: 1,
+    mode: 'plaintext-fallback',
+    values: { resume: JSON.stringify({ kind: 'resume', name: 'resume.txt', text: 'Private employment history', enabled: true }) },
+  });
+  fs.writeFileSync(file, original, { mode: 0o600 });
+  const originalRename = fs.renameSync;
+  fs.renameSync = () => { throw new Error('simulated upgrade failure'); };
+  let summary;
+  try {
+    const store = createPersonalContextStore({ userDataPath: directory, safeStorage: secureStorage() });
+    summary = store.getSummary();
+    assert.equal(summary.documents.resume.present, true, 'the document remains usable for this session');
+    assert.equal(summary.secure, false, 'plaintext on disk is not reported as secure');
+    assert.equal(summary.backend, 'plaintext-fallback');
+    assert.match(summary.warning, /plaintext/i);
+    assert.match(summary.warning, /restart Volyx Lens/i);
+    assert.equal(fs.readFileSync(file, 'utf8'), original, 'the failed upgrade leaves the original record');
+  } finally {
+    fs.renameSync = originalRename;
+  }
+
+  // Once a later rewrite succeeds, the warning clears and the record is sealed.
+  const reopened = createPersonalContextStore({ userDataPath: directory, safeStorage: secureStorage() });
+  const after = reopened.setEnabled('resume', false);
+  assert.equal(after.secure, true);
+  assert.equal(after.backend, 'safeStorage');
+  assert.doesNotMatch(after.warning || '', /plaintext/i);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).mode, 'safeStorage');
+});
