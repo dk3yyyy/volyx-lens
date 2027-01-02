@@ -3790,6 +3790,7 @@ async function recapMeetingRecord(id, options = {}) {
   if (!record) throw new Error('That meeting record is no longer available.');
   if (state.busy) return { ok: false, code: 'answer_active', message: 'Wait for the active answer to finish before generating meeting notes.' };
   if (activeHistoryJob) return { ok: false, code: 'recap_active', message: historyJobBusyMessage() };
+  if (responseDiagnosticPromise) return { ok: false, code: 'test_active', message: 'A response-provider test is already running. Wait for it to finish before generating meeting notes.' };
   const settings = store.getSettings();
   const route = createResponseRoute(settings);
   const selection = chooseInitialProvider(route, { requiresVision: false });
@@ -3889,6 +3890,7 @@ async function askMeetingRecord(id, options = {}) {
   if (!question) return { ok: false, code: 'invalid_question', message: 'Type a question about this meeting first.' };
   if (state.busy) return { ok: false, code: 'answer_active', message: 'Wait for the active answer to finish before asking about a saved meeting.' };
   if (activeHistoryJob) return { ok: false, code: 'history_busy', message: historyJobBusyMessage() };
+  if (responseDiagnosticPromise) return { ok: false, code: 'test_active', message: 'A response-provider test is already running. Wait for it to finish before asking about a saved meeting.' };
   const settings = store.getSettings();
   // The budget covers the excerpts, not the whole request: subtract the
   // question and the prompt wrapper so a maximal question cannot push the
@@ -3965,6 +3967,7 @@ async function cleanMeetingTranscript(id, options = {}) {
   if (!record) throw new Error('That meeting record is no longer available.');
   if (state.busy) return { ok: false, code: 'answer_active', message: 'Wait for the active answer to finish before cleaning a transcript.' };
   if (activeHistoryJob) return { ok: false, code: 'history_busy', message: historyJobBusyMessage() };
+  if (responseDiagnosticPromise) return { ok: false, code: 'test_active', message: 'A response-provider test is already running. Wait for it to finish before cleaning a transcript.' };
   const plan = planCleanBatches(record.turns);
   if (plan.tooLong) {
     return {
@@ -4114,6 +4117,7 @@ async function cleanMeetingTranscript(id, options = {}) {
 async function testResponseConfiguration(payload = {}) {
   if (state.busy) return { ok: false, code: 'answer_active', message: 'Wait for the active answer to finish or stop it before testing a provider.' };
   if (responseDiagnosticPromise) return { ok: false, code: 'test_active', message: 'A response-provider test is already running.' };
+  if (activeHistoryJob) return { ok: false, code: 'history_busy', message: historyJobBusyMessage() };
   responseDiagnosticPromise = runResponseDiagnostic({
     settings: store.getSettings(),
     provider: String(payload.provider || ''),
