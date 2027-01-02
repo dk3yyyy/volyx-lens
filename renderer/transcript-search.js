@@ -21,18 +21,28 @@
     const needle = normalizeQuery(query).toLowerCase();
     const source = String(text == null ? '' : text);
     if (!needle) return [];
-    let haystack = '';
+    // Use whole-string lowercasing so context-sensitive rules (final sigma:
+    // "ΟΣ" -> "ος", not "οσ") match exactly as before. The per-character walk
+    // only builds the folded-offset -> original-offset map; when the lengths
+    // agree the whole-string result is used directly.
+    const whole = source.toLowerCase();
     const unitStart = [];
     const unitEnd = [];
     let originalIndex = 0;
+    let foldedLength = 0;
     for (const character of source) {
       const folded = character.toLowerCase();
-      haystack += folded;
       for (let unit = 0; unit < folded.length; unit += 1) {
         unitStart.push(originalIndex);
         unitEnd.push(originalIndex + character.length);
       }
       originalIndex += character.length;
+      foldedLength += folded.length;
+    }
+    let haystack = whole;
+    if (foldedLength !== whole.length) {
+      haystack = '';
+      for (const character of source) haystack += character.toLowerCase();
     }
     const matches = [];
     let from = 0;

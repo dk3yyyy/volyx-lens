@@ -100,6 +100,21 @@ test('overlapping folded matches never produce overlapping original highlights',
   assert.equal(reconstruct(segments), 'İİ');
   assert.deepEqual(segments.filter((segment) => segment.match).map((segment) => segment.text), ['İ', 'İ']);
   assert.deepEqual(findMatches('AİB', 'i'), [{ start: 1, end: 2 }]);
+
+  // A match that starts inside one character's expansion and ends inside the
+  // next must not emit two overlapping original spans.
+  assert.deepEqual(findMatches('İİİ', '\u0307i'), [{ start: 0, end: 2 }]);
+  const overlapping = splitHighlight('İİÜ', '\u0307i');
+  assert.equal(reconstruct(overlapping), 'İİÜ');
+  assert.deepEqual(overlapping.filter((segment) => segment.match).map((segment) => segment.text), ['İİ']);
+});
+
+test('whole-string lowercasing preserves the Greek final sigma', () => {
+  assert.deepEqual(findMatches('ΟΣ', 'ΟΣ'), [{ start: 0, end: 2 }]);
+  assert.deepEqual(findMatches('ΤΕΛΟΣ', 'τελος'), [{ start: 0, end: 5 }]);
+  const segments = splitHighlight('ΟΣ', 'ΟΣ');
+  assert.equal(reconstruct(segments), 'ΟΣ');
+  assert.deepEqual(segments.filter((segment) => segment.match).map((segment) => segment.text), ['ΟΣ']);
 });
 
 test('highlight segments always reconstruct the original text exactly', () => {
