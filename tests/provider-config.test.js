@@ -395,6 +395,49 @@ test('http per-tier endpoints are rejected for keyed providers and allowed only 
   assert.equal(resolvedRemote.ready, false);
 });
 
+test('OpenAI-compatible endpoints reject URL fragments and embedded credentials', () => {
+  for (const endpoint of [
+    'https://api.example.com/v1#frag',
+    'https://api.example.com/v1#',
+    'https://user:pass@api.example.com/v1',
+    'https://user@api.example.com/v1',
+    'https://:pass@api.example.com/v1',
+    'http://user:pass@localhost:1234/v1',
+  ]) {
+    const settings = getDefaultSettings();
+    settings.provider = 'custom';
+    settings.models.custom.fast = 'local-model';
+    settings.endpointByTier.custom = { fast: endpoint, smart: '' };
+    const resolved = resolveProvider(settings);
+    assert.equal(resolved.ready, false, endpoint);
+    assert.match(resolved.configurationError, /must not include a URL fragment, username, or password/, endpoint);
+  }
+
+  // Keyed OpenAI-compatible tier overrides get the same validation.
+  const keyed = getDefaultSettings();
+  keyed.provider = 'groq';
+  keyed.apiKeys.groq = 'gsk-test';
+  keyed.endpointByTier.groq = { fast: 'https://gsk-test@fast.groq.example/v1', smart: '' };
+  const resolvedKeyed = resolveProvider(keyed);
+  assert.equal(resolvedKeyed.ready, false);
+  assert.match(resolvedKeyed.configurationError, /Groq fast endpoint must not include/);
+});
+
+test('OpenAI-compatible endpoints keep accepting valid HTTPS URLs and query strings', () => {
+  const settings = getDefaultSettings();
+  settings.provider = 'custom';
+  settings.models.custom.fast = 'local-model';
+  settings.endpointByTier.custom = { fast: 'https://api.example.com/v1?tenant=abc', smart: '' };
+  const resolved = resolveProvider(settings);
+  assert.equal(resolved.ready, true);
+  assert.equal(resolved.baseURL, 'https://api.example.com/v1?tenant=abc');
+
+  settings.endpointByTier.custom.fast = 'http://127.0.0.1:1234/v1';
+  const loopback = resolveProvider(settings);
+  assert.equal(loopback.ready, true);
+  assert.equal(loopback.baseURL, 'http://127.0.0.1:1234/v1');
+});
+
 test('Azure per-tier endpoints still pass official endpoint normalization', () => {
   const settings = getDefaultSettings();
   settings.provider = 'azure';
