@@ -259,3 +259,13 @@ test('a shortcut freed by another override validates against current bindings', 
   });
   assert.equal(stale.ok, false, 'the old default would still block it');
 });
+
+test('the shipped default shortcuts do not collide with reserved system shortcuts', () => {
+  const { DEFAULT_SHORTCUT_DEFS } = require('../src/shortcut-defaults');
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    assert.deepEqual(findConflicts(DEFAULT_SHORTCUT_DEFS, platform), [], `no defaults conflict on ${platform}`);
+    for (const def of DEFAULT_SHORTCUT_DEFS) {
+      assert.equal(isReservedAccelerator(def.accelerator, platform), false, `${def.id} is not reserved on ${platform}`);
+    }
+  }
+});

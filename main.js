@@ -42,6 +42,7 @@ const { runRealtimeDiagnostic, LiveRealtimeDiagnostic } = require('./src/realtim
 const { runResponseDiagnostic } = require('./src/response-diagnostic');
 const { createShortcutRegistry } = require('./src/shortcut-registry');
 const { createShortcutValidator, sanitizeShortcutsPatch, applyShortcuts, normalizeAccelerator } = require('./src/shortcut-validator');
+const { DEFAULT_SHORTCUT_DEFS } = require('./src/shortcut-defaults');
 const { createPersonalContextStore, KINDS: PERSONAL_CONTEXT_KINDS } = require('./src/personal-context-store');
 const { createWorkspaceIndex } = require('./src/workspace-index');
 const { readOptionalContext } = require('./src/optional-context');
@@ -5055,13 +5056,6 @@ onTrusted('app:renderer-ready', () => {
 });
 onTrusted('app:quit', stopAllAndQuit);
 onTrusted('app:relaunch', relaunchApp);
-
-const DEFAULT_SHORTCUT_DEFS = [
-  { id: 'assist', accelerator: 'CommandOrControl+Return', mac: '⌘↵', other: 'Ctrl+Enter', feature: 'Assist', fallback: 'Use Assist button' },
-  { id: 'solve', accelerator: 'CommandOrControl+H', mac: '⌘H', other: 'Ctrl+H', feature: 'Solve screen', fallback: 'Use Solve button' },
-  { id: 'task-context', accelerator: 'CommandOrControl+Shift+C', mac: '⌘⇧C', other: 'Ctrl+Shift+C', feature: 'Add screen', fallback: 'Use Add screen button' },
-  { id: 'quit', accelerator: 'CommandOrControl+Shift+X', mac: '⌘⇧X', other: 'Ctrl+Shift+X', feature: 'Stop all and quit', fallback: 'Use power button' },
-];
 
 // -------- shortcuts --------
 function configuredAssistMode() {
