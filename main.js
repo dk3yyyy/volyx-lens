@@ -466,9 +466,11 @@ let localSpeechLeaseTimer = null;
 let transcriptProcessingOptions = { enabled: true, normalizeDigits: true, rules: [] };
 let activeCustomVocabulary = '';
 const drainingRealtimeManagers = new Set();
-// Maps a retired manager to the transcript epoch opened by its retry drain: a
-// late final marks a gap only in that kept run, never in a later cleared one.
-const retiredRealtimeManagers = new WeakMap();
+// Managers retired by a retry whose late final may still mark a gap in the kept
+// transcript. Retries raise transcriptEpoch without clearing the transcript, so
+// this set is tied to the transcript's lifetime and cleared by resetTranscriptData
+// (New Session, Clear Transcript, restore, shutdown), not to a single pipeline run.
+const retiredRealtimeManagers = new Set();
 let transcriptionMode = 'idle';
 let sessionGeneration = 0;
 let transcriptEpoch = 0;
@@ -1027,6 +1029,7 @@ function rememberTranscriptSegment(segment, receivedAt) {
 }
 
 function resetTranscriptData() {
+  retiredRealtimeManagers.clear();
   transcript.length = 0;
   recentTranscriptSegments.length = 0;
   transcriptSegmentArrivalTimes.clear();
@@ -2395,8 +2398,10 @@ async function startTranscriptionPipeline() {
         if (generation !== sessionGeneration || epoch !== transcriptEpoch) {
           // A retry raises a fresh epoch for the restarted pipeline, so the
           // retired manager no longer matches it. Its tail still belongs to the
-          // kept transcript and must be marked as a gap when it arrives late.
-          if (retiredRealtimeManagers.get(manager) !== transcriptEpoch || realtimeManager === manager) return;
+          // kept transcript and must be marked as a gap when it arrives late,
+          // but never after a New Session changed the session generation.
+          if (generation !== sessionGeneration) return;
+          if (!retiredRealtimeManagers.has(manager) || realtimeManager === manager) return;
         } else if (realtimeManager === manager) {
           return;
         }
@@ -2482,7 +2487,7 @@ async function stopTranscriptionPipeline({ immediate = false, preserveRealtimeTa
       // the old connection while its epoch is still current, so its trailing
       // final is recorded (and a missed drain window still emits a gap) instead
       // of being discarded by the epoch fence below.
-      retiredRealtimeManagers.set(manager, transcriptEpoch + 1);
+      retiredRealtimeManagers.add(manager);
       drainingRealtimeManagers.add(manager);
       await Promise.allSettled([manager.stop()]);
       drainingRealtimeManagers.delete(manager);

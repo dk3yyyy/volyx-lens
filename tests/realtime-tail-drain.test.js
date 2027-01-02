@@ -45,7 +45,7 @@ function createTailHarness() {
     realtimeManager: null,
     manager: null,
     drainingRealtimeManagers: new Set(),
-    retiredRealtimeManagers: new WeakMap(),
+    retiredRealtimeManagers: new Set(),
     transcriptionMode: 'realtime',
     localSpeechStreamManager: null,
     buffers: { you: [], them: [] },
@@ -103,7 +103,7 @@ test('a retry drains the previous realtime tail before raising the epoch fence',
   );
   assert.equal(harness.context.transcriptEpoch, 12, 'the epoch fence is raised after the drain');
   assert.equal(harness.context.drainingRealtimeManagers.size, 0, 'the drained manager leaves the drain set');
-  assert.equal(harness.context.retiredRealtimeManagers.get(manager), 12, 'the manager is retired for late-final marking');
+  assert.equal(harness.context.retiredRealtimeManagers.has(manager), true, 'the manager is retired for late-final marking');
 });
 
 test('a retired manager still emits one gap for a final that misses the drain window', async () => {
@@ -128,7 +128,7 @@ test('a retired manager still emits one gap for a final that misses the drain wi
   assert.equal(harness.recorded.length, 0, 'a late final is never recorded after the epoch fence');
 });
 
-test('an intentional clear that drops a late final does not mark the kept transcript', async () => {
+test('an intentional clear that drops a late final does not mark the transcript', async () => {
   const harness = createTailHarness();
   const manager = { stopped: 0 };
   harness.context.manager = manager;
@@ -137,6 +137,8 @@ test('an intentional clear that drops a late final does not mark the kept transc
   await harness.context.stopTranscriptionPipeline({ immediate: true });
 
   assert.equal(harness.context.retiredRealtimeManagers.has(manager), false);
+  harness.context.transcriptEpoch += 1;
+  harness.context.retiredRealtimeManagers.clear();
   harness.onLateFinal({ channel: 'you', text: 'cleared tail', ts: 789 });
 
   assert.equal(gapEvents(harness.events).length, 0, 'New Session/Clear intentionally discard the old tail');
@@ -150,11 +152,62 @@ test('a retired tail cannot mark a transcript cleared after the retry', async ()
   manager.stop = async () => { manager.stopped += 1; };
   await harness.context.stopTranscriptionPipeline({ immediate: true, preserveRealtimeTail: true });
 
-  // Clear Transcript raises the epoch again after the retry kept the old run.
+  // Clear Transcript raises the epoch and resets transcript data, which clears
+  // the set of retired managers (asserted against main.js below).
   harness.context.transcriptEpoch += 1;
+  harness.context.retiredRealtimeManagers.clear();
   harness.onLateFinal({ channel: 'you', text: 'from before clear', ts: 999 });
 
   assert.equal(gapEvents(harness.events).length, 0, 'a later clear drops the old tail without a gap row');
+});
+
+test('a second retry does not hide an earlier retired manager late final', async () => {
+  const harness = createTailHarness();
+  const first = { stopped: 0 };
+  harness.context.manager = first;
+  harness.context.realtimeManager = first;
+  first.stop = async () => { first.stopped += 1; };
+  await harness.context.stopTranscriptionPipeline({ immediate: true, preserveRealtimeTail: true });
+  assert.equal(harness.context.transcriptEpoch, 12);
+
+  // A second retry keeps the same transcript and raises the epoch again.
+  const second = { stopped: 0 };
+  second.stop = async () => { second.stopped += 1; };
+  harness.context.realtimeManager = second;
+  harness.context.manager = second;
+  await harness.context.stopTranscriptionPipeline({ immediate: true, preserveRealtimeTail: true });
+  assert.equal(harness.context.transcriptEpoch, 13);
+
+  // The first retired connection delivers its final after both retries.
+  harness.context.manager = first;
+  harness.context.realtimeManager = { replacement: true };
+  harness.onLateFinal({ channel: 'you', text: 'from the first connection', ts: 111 });
+
+  const gaps = gapEvents(harness.events);
+  assert.equal(gaps.length, 1, 'the first retired tail still marks a gap after a second retry');
+  assert.equal(JSON.parse(JSON.stringify(gaps[0])).reason, 'realtime-drain-timeout');
+});
+
+test('a new session rejects a retired manager late final even when the epoch matches', async () => {
+  const harness = createTailHarness();
+  const manager = { stopped: 0 };
+  harness.context.manager = manager;
+  harness.context.realtimeManager = manager;
+  manager.stop = async () => { manager.stopped += 1; };
+  await harness.context.stopTranscriptionPipeline({ immediate: true, preserveRealtimeTail: true });
+
+  // A normal Stop leaves transcriptEpoch unchanged; New Session while stopped
+  // advances sessionGeneration without another pipeline teardown. Keep the
+  // retired entry to prove the generation guard rejects it first.
+  harness.context.sessionGeneration += 1;
+  harness.onLateFinal({ channel: 'you', text: 'old session tail', ts: 222 });
+
+  assert.equal(gapEvents(harness.events).length, 0, 'an old session tail cannot mark the fresh session');
+});
+
+test('transcript reset clears retired realtime managers for the next transcript lifetime', () => {
+  const reset = mainFunction('function resetTranscriptData()', 'function recordTranscript(');
+  assert.match(reset, /retiredRealtimeManagers\.clear\(\)/);
 });
 
 test('retry opts into tail preservation and pipeline replacement drains the previous manager', () => {
