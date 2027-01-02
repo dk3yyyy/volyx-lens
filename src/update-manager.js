@@ -101,6 +101,12 @@ function createUpdateManager({ app, platform = process.platform, arch = process.
     if (!installable) throw new Error(manualInstallMessage());
   }
 
+  // A downloaded update must stay install-ready: neither a periodic check nor
+  // a stale updater event may replace it with "available"/"current".
+  function downloadInProgressOrReady() {
+    return Boolean(activeDownload) || state.status === 'downloading' || state.status === 'downloaded';
+  }
+
   function initialize() {
     if (!supported || updater) return updater;
     updater = updaterFactory();
@@ -110,12 +116,19 @@ function createUpdateManager({ app, platform = process.platform, arch = process.
     updater.channel = releaseChannel(platform, arch);
     // electron-updater enables downgrades when its channel setter is used.
     updater.allowDowngrade = false;
-    updater.on('checking-for-update', () => setState('checking', 'Checking for updates…', { availableVersion: null }));
+    updater.on('checking-for-update', () => {
+      if (downloadInProgressOrReady()) return;
+      setState('checking', 'Checking for updates…', { availableVersion: null });
+    });
     updater.on('update-available', (info) => {
+      if (downloadInProgressOrReady()) return;
       const version = safeVersion(info);
       setState('available', version ? `Volyx Lens ${version} is available.` : 'A new Volyx Lens update is available.', { availableVersion: version, checked: checkInFlight });
     });
-    updater.on('update-not-available', () => setState('current', 'Volyx Lens is up to date.', { availableVersion: null, checked: checkInFlight }));
+    updater.on('update-not-available', () => {
+      if (downloadInProgressOrReady()) return;
+      setState('current', 'Volyx Lens is up to date.', { availableVersion: null, checked: checkInFlight });
+    });
     updater.on('download-progress', (progress) => {
       const percent = Number(progress && progress.percent);
       setState('downloading', Number.isFinite(percent) ? `Downloading update… ${Math.round(percent)}%` : 'Downloading update…', { progress: percent });
@@ -125,6 +138,7 @@ function createUpdateManager({ app, platform = process.platform, arch = process.
       setState('downloaded', version ? `Volyx Lens ${version} is ready to install.` : 'The update is ready to install.', { availableVersion: version, progress: 100 });
     });
     updater.on('error', (error) => {
+      if (downloadInProgressOrReady()) return;
       if (isMissingMetadataError(error)) {
         setState('unavailable', 'This version no longer publishes update metadata, so it cannot update itself. Download the newest installer from the release page.', { availableVersion: null, checked: checkInFlight });
         return;
@@ -139,6 +153,14 @@ function createUpdateManager({ app, platform = process.platform, arch = process.
     // Unsigned builds have no updater to drive, so they ask the public API what
     // the newest release is and stop there. Nothing is downloaded or installed.
     if (!installable) return checkPublishedRelease();
+    if (activeDownload) {
+      // A check started while a download is running would race the updater's
+      // events and could overwrite the ready-to-install state. Wait for the
+      // download and report its final state instead.
+      await activeDownload;
+      return { ...state };
+    }
+    if (state.status === 'downloaded') return { ...state };
     if (activeCheck) {
       await activeCheck;
       return { ...state };

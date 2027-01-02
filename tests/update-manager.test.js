@@ -342,3 +342,84 @@ test('a download failure does not claim a check just happened', async () => {
   assert.equal(manager.getState().lastCheckedAt, completedAt, 'only a check, not a download, moves the timestamp');
 });
 
+test('a check during or after a download cannot clobber the downloaded state', async () => {
+  const { manager, updater } = fixture();
+  const checking = manager.check();
+  updater.emit('update-available', { version: '0.3.0' });
+  await checking;
+  let finishDownload;
+  updater.downloadUpdate = () => new Promise((resolve) => { finishDownload = resolve; });
+  const downloading = manager.download();
+  updater.emit('download-progress', { percent: 40 });
+
+  // A scheduled/manual check arrives while the download is still running.
+  let checkSettled = false;
+  const duringDownload = manager.check().then((value) => { checkSettled = true; return value; });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(checkSettled, false, 'the check waits for the active download');
+  assert.equal(manager.getState().status, 'downloading');
+
+  // Stale check events must not overwrite the in-progress download state.
+  updater.emit('update-available', { version: '0.4.0' });
+  assert.equal(manager.getState().status, 'downloading');
+  updater.emit('update-not-available');
+  assert.equal(manager.getState().status, 'downloading');
+
+  finishDownload(['/tmp/update.zip']);
+  await downloading;
+  const checked = await duringDownload;
+  assert.equal(checked.status, 'downloaded');
+  assert.equal(manager.getState().status, 'downloaded');
+  assert.equal(manager.getState().availableVersion, '0.3.0');
+
+  // After the download completes, a further check must keep the ready state.
+  const afterDownload = await manager.check();
+  assert.equal(afterDownload.status, 'downloaded');
+  updater.emit('update-available', { version: '0.4.0' });
+  assert.equal(manager.getState().status, 'downloaded');
+  assert.equal(manager.getState().availableVersion, '0.3.0');
+  await manager.install();
+  assert.equal(updater.installed, true);
+});
+
+test('checking events and errors cannot disturb a download in progress or already ready', async () => {
+  const { manager, updater } = fixture();
+  const checking = manager.check();
+  updater.emit('update-available', { version: '0.3.0' });
+  await checking;
+  let finishDownload;
+  updater.downloadUpdate = () => new Promise((resolve) => { finishDownload = resolve; });
+  const downloading = manager.download();
+  updater.emit('checking-for-update');
+  assert.equal(manager.getState().status, 'downloading');
+  updater.emit('error', new Error('stale check failure'));
+  assert.equal(manager.getState().status, 'downloading', 'a check error cannot replace the active download');
+  updater.emit('download-progress', { percent: 80 });
+  finishDownload(['/tmp/update.zip']);
+  await downloading;
+  assert.equal(manager.getState().status, 'downloaded');
+
+  updater.emit('checking-for-update');
+  assert.equal(manager.getState().status, 'downloaded');
+  updater.emit('error', new Error('late check failure'));
+  assert.equal(manager.getState().status, 'downloaded', 'a check error cannot replace a ready update');
+  assert.equal(manager.getState().availableVersion, '0.3.0');
+});
+
+test('a download rejection while a check waits resolves both calls to the error state', async () => {
+  const { manager, updater } = fixture();
+  const initialCheck = manager.check();
+  updater.emit('update-available', { version: '0.3.0' });
+  await initialCheck;
+  let rejectDownload;
+  updater.downloadUpdate = () => new Promise((resolve, reject) => { rejectDownload = reject; });
+  const downloading = manager.download();
+  const waitingCheck = manager.check();
+  rejectDownload(new Error('disk full'));
+  const [downloadResult, checkResult] = await Promise.all([downloading, waitingCheck]);
+  for (const result of [downloadResult, checkResult]) {
+    assert.equal(result.status, 'error');
+    assert.equal(result.availableVersion, null);
+  }
+  assert.equal(manager.getState().status, 'error');
+});
