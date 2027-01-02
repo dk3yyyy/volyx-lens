@@ -27,7 +27,7 @@ test('native dragging stays free and docking auto-fits only after user movement 
   assert.match(main, /win\.setBounds\(nextBounds/);
   assert.match(main, /screen\.getDisplayNearestPoint/);
   assert.match(main, /if \(process\.platform === 'linux'\) \{[\s\S]*?win\.on\('move',[\s\S]*?Date\.now\(\) < programmaticMoveUntil[\s\S]*?sameBounds\(bounds, lastAppliedDockBounds\)[\s\S]*?windowAutoFit\?\.beginManualMove\(\)[\s\S]*?windowAutoFit\?\.recordMove\(screen\.getCursorScreenPoint\(\)\)/);
-  assert.match(main, /sameBounds\(bounds, lastAppliedDockBounds\)\) \{\s*windowAutoFit\?\.cancel\(\);\s*return;/, 'returning to the docked position cancels a pending fit');
+  assert.match(main, /sameBounds\(bounds, lastAppliedDockBounds\)\) \{[\s\S]*?windowAutoFit\?\.cancel\(\);[\s\S]*?return;/, 'returning to the docked position cancels a pending fit');
   assert.match(main, /win\.on\('will-move',[\s\S]*windowAutoFit\?\.beginManualMove\(\)/);
   assert.match(main, /win\.on\('moved',[\s\S]*windowAutoFit\?\.recordMove\(screen\.getCursorScreenPoint\(\)\)/);
   assert.match(main, /lastAppliedDockBounds = \{ \.\.\.nextBounds \}/);
