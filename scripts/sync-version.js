@@ -15,14 +15,23 @@ if (!/^\d+\.\d+\.\d+$/.test(version)) {
 }
 
 const files = ['website/index.html', 'website/script.js', 'README.md'];
-const pattern = /(?<![\d.])0\.\d+\.\d+(?![\d.])/g;
+// Release references come in a few known shapes. Matching those explicitly
+// works for any major version and leaves unrelated dependency versions (for
+// example a library's 4.3.6) and dotted addresses untouched.
+function syncReleaseReferences(text) {
+  let out = text;
+  out = out.replace(/(volyx-lens-)(\d+\.\d+\.\d+)(?!\d|\.\d)/g, (_, prefix) => `${prefix}${version}`);
+  out = out.replace(/(\bv)(\d+\.\d+\.\d+)(?!\d|\.\d)/g, (_, prefix) => `${prefix}${version}`);
+  out = out.replace(/("softwareVersion"\s*:\s*")(\d+\.\d+\.\d+)(")/g, (_, prefix, _old, suffix) => `${prefix}${version}${suffix}`);
+  return out;
+}
 const check = process.argv.includes('--check');
 let changed = 0;
 
 for (const relative of files) {
   const file = path.join(root, relative);
   const before = fs.readFileSync(file, 'utf8');
-  const after = before.replace(pattern, version);
+  const after = syncReleaseReferences(before);
   if (after !== before) {
     changed += 1;
     if (check) {
