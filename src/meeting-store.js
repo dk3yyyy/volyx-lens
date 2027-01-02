@@ -433,7 +433,6 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
       }
     }
     if (!normalized.length) return { saved: false, reason: 'empty' };
-    ensureDir();
     const id = crypto.randomUUID();
     const record = {
       id,
@@ -456,10 +455,15 @@ function createMeetingStore({ dir, fsImpl = fs, now = () => Date.now() } = {}) {
       diarizationRuns: [],
     };
     const target = recordPath(id);
-    const tmp = `${target}.tmp`;
-    fsImpl.writeFileSync(tmp, JSON.stringify(record), { mode: 0o600 });
-    fsImpl.renameSync(tmp, target);
-    invalidateMemoryCache();
+    try {
+      ensureDir();
+      // Use the same unique temp name and cleanup path as every other write so
+      // a failed rename never leaves a transcript copy behind or throws into
+      // the stop/shutdown path.
+      writeRecord(target, record);
+    } catch {
+      return { saved: false, reason: 'write_failed' };
+    }
     const writeStamp = Math.max(now(), lastWriteMs + 1);
     lastWriteMs = writeStamp;
     try { fsImpl.utimesSync(target, writeStamp / 1000, writeStamp / 1000); } catch {}

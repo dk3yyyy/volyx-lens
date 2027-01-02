@@ -756,6 +756,54 @@ test('a failed write leaves no meeting copy behind', () => {
   store.clear();
 });
 
+test('a failed new-record finalize cleans its temp file and reports write_failed', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meeting-store-'));
+  const turns = [{ channel: 'you', text: 'Hello world', ts: 1000 }];
+  let failRename = false;
+  let tempPath = null;
+  const fsImpl = {
+    ...fs,
+    renameSync: (from, to) => {
+      if (failRename && to.endsWith('.json')) {
+        failRename = false;
+        tempPath = from;
+        throw new Error('disk full');
+      }
+      return fs.renameSync(from, to);
+    },
+  };
+  const store = createMeetingStore({ dir, fsImpl });
+
+  failRename = true;
+  let result = null;
+  assert.doesNotThrow(() => { result = store.finalize({ turns, enabled: true }); });
+  assert.deepEqual(result, { saved: false, reason: 'write_failed' });
+  assert.ok(tempPath, 'the write went through a temp file');
+  assert.equal(fs.existsSync(tempPath), false, 'the temp copy is removed');
+  assert.deepEqual(fs.readdirSync(dir), [], 'no partial record or temp is left behind');
+  assert.deepEqual(store.list(), []);
+
+  // A failed write must not consume the fingerprint: stopping again can save.
+  result = store.finalize({ turns, enabled: true });
+  assert.equal(result.saved, true);
+  assert.equal(store.get(result.id).turns[0].text, 'Hello world');
+  store.clear();
+});
+
+test('a new-record finalize that cannot create the store directory reports write_failed', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meeting-store-'));
+  const blocked = path.join(dir, 'blocked');
+  fs.writeFileSync(blocked, 'not a directory');
+  const store = createMeetingStore({ dir: blocked });
+  let result = null;
+  assert.doesNotThrow(() => {
+    result = store.finalize({ turns: [{ channel: 'you', text: 'Hello world', ts: 1000 }], enabled: true });
+  });
+  assert.deepEqual(result, { saved: false, reason: 'write_failed' });
+  assert.equal(fs.readFileSync(blocked, 'utf8'), 'not a directory');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('orphaned temp files are swept by clear', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meeting-store-'));
   const store = createMeetingStore({ dir });
