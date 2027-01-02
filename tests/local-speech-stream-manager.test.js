@@ -238,6 +238,45 @@ test('stopping during stream startup waits for and cancels the in-flight model l
   assert.equal(manager.ready, false);
 });
 
+test('stop settles within its deadline when stream startup is wedged', async () => {
+  const worker = fakeWorker();
+  let releaseStart;
+  const startGate = new Promise((resolve) => { releaseStart = resolve; });
+  const originalStart = worker.streamStart;
+  worker.streamStart = async (options) => {
+    await startGate;
+    return originalStart(options);
+  };
+  const manager = createLocalSpeechStreamManager({
+    worker,
+    modelId: 'parakeet-unified-en',
+    channels: ['you'],
+    finishDeadlineMs: 30,
+  });
+
+  const startup = manager.start();
+  await new Promise((resolve) => setImmediate(resolve));
+  const startedAt = Date.now();
+  await manager.stop();
+  assert.ok(Date.now() - startedAt < 1000, 'stop is bounded even while stream startup hangs');
+
+  // The startup is still alive after Stop returned. When it eventually loads,
+  // it must cancel the stream it opened instead of leaving it running.
+  const cancelsBeforeRelease = worker.calls
+    .filter(([kind, channel]) => kind === 'cancel' && channel === 'you').length;
+  releaseStart();
+  await assert.rejects(startup, { code: 'speech_stream_start_cancelled' });
+  await new Promise((resolve) => setImmediate(resolve));
+  const cancelsAfterRelease = worker.calls
+    .filter(([kind, channel]) => kind === 'cancel' && channel === 'you').length;
+  assert.ok(
+    cancelsAfterRelease > cancelsBeforeRelease,
+    'a startup that completes after stop cancels the stream it opened',
+  );
+  assert.equal(worker.calls.some(([kind]) => kind === 'finish'), false);
+  assert.equal(manager.ready, false);
+});
+
 test('stream failure exposes bounded recovery audio before batch fallback', async () => {
   const worker = fakeWorker();
   const errors = [];
@@ -737,4 +776,3 @@ test('stop clears the window so nothing cuts after the stream ends', async () =>
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(worker.calls.filter(([kind]) => kind === 'boundary').length, 0);
 });
-

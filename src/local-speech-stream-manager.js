@@ -370,15 +370,27 @@ function createLocalSpeechStreamManager({
     appliedTunings.clear();
     startedChannels.clear();
     stopPromise = (async () => {
+      const deadline = Math.max(1, Number(finishDeadlineMs) || DEFAULT_FINISH_DEADLINE_MS);
       if (startPromise) {
+        // Startup can sit in model integrity verification or a wedged worker
+        // for minutes. Stop must still settle: wait at most the deadline, then
+        // proceed to cancel. A startup that finishes later observes `stopped`
+        // and cancels whatever it opened in its own cleanup path.
+        const startWaitMs = finish ? deadline : Math.min(deadline, 1000);
         try {
-          await startPromise;
+          await settleWithin(
+            startPromise,
+            startWaitMs,
+            'speech_stream_start_timeout',
+            `Local speech stream startup did not settle within ${startWaitMs} ms; stopping anyway.`,
+          );
         } catch (error) {
-          if (!error || error.code !== 'speech_stream_start_cancelled') onError(error);
+          if (!error || (error.code !== 'speech_stream_start_cancelled' && error.code !== 'speech_stream_start_timeout')) {
+            onError(error);
+          }
         }
       }
       const stopMethod = finish ? 'streamFinish' : 'streamCancel';
-      const deadline = Math.max(1, Number(finishDeadlineMs) || DEFAULT_FINISH_DEADLINE_MS);
       const results = await Promise.allSettled(activeChannels.map(async (channel) => {
         if (typeof worker[stopMethod] !== 'function') return undefined;
         const pending = Promise.resolve(worker[stopMethod](channel));
