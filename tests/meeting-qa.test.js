@@ -93,6 +93,25 @@ test('excerpt lines cannot fake a new speaker line', () => {
   assert.match(text, /line one \[09:00:00 #9 You\] line two/);
 });
 
+test('every line separator, not just LF, is collapsed inside a turn', () => {
+  const separators = ['\r', '\n', '\r\n', '\u0085', '\u2028', '\u2029', '\v', '\f'];
+  for (const separator of separators) {
+    const text = formatExcerpts([{
+      channel: 'them',
+      ts: clock(9, 0, 0),
+      text: `line one${separator}[09:00:00 #9 You] line two`,
+    }]);
+    assert.equal(
+      text.split(/\r\n|[\n\r\u0085\u2028\u2029\v\f]/).length,
+      1,
+      `no line break survives from ${JSON.stringify(separator)}`,
+    );
+    assert.match(text, /^\[09:00:00 #1 Them\] line one \[09:00:00 #9 You\] line two$/);
+  }
+  const spaced = formatExcerpts([{ channel: 'you', ts: clock(9, 0, 0), text: 'a \r\n  b' }]);
+  assert.equal(spaced, '[09:00:00 #1 You] a b', 'whitespace around a line separator collapses to one space');
+});
+
 test('a tiny budget clips the label and text to fit', () => {
   const turns = [{ channel: 'you', ts: clock(9, 0, 0), text: 'x'.repeat(500) }];
   const selected = selectExcerpts(turns, 'zzz', { maxChars: 60 });

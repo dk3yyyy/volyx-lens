@@ -76,13 +76,15 @@ function cleanTurns(turns) {
   return cleaned;
 }
 
-// One excerpt line per turn, always: newlines inside a turn are collapsed so a
-// transcript cannot fake a new [time #turn Speaker] line or a sentence that
-// looks like part of the wrapper.
+// One excerpt line per turn, always: every line separator inside a turn (LF,
+// CR, CRLF, NEL, LS, PS, VT, FF) is collapsed so a transcript cannot fake a
+// new [time #turn Speaker] line or a sentence that looks like part of the
+// wrapper. Model tokenizers treat all of these as line boundaries, so
+// collapsing only \n is not enough.
 function formatExcerpts(turns) {
   return cleanTurns(turns)
     .map((turn) => {
-      const text = turn.text.replace(/\s*\r?\n\s*/g, ' ');
+      const text = turn.text.replace(/\s*[\r\n\u0085\u2028\u2029\v\f]+\s*/g, ' ');
       return `[${formatClock(turn.ts)} #${turn.ordinal} ${speakerLabel(turn.channel)}] ${text}`;
     })
     .join('\n');
