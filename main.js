@@ -1698,7 +1698,13 @@ function createWindow() {
     win.on('move', () => {
       if (!linuxMoveTrackingReady || Date.now() < programmaticMoveUntil) return;
       const bounds = win.getBounds();
-      if (lastAppliedDockBounds && sameBounds(bounds, lastAppliedDockBounds)) return;
+      if (lastAppliedDockBounds && sameBounds(bounds, lastAppliedDockBounds)) {
+        // Dragged back to the current dock position before the quiet timer:
+        // drop the pending fit rather than snapping to an edge that was only
+        // an intermediate cursor position.
+        windowAutoFit?.cancel();
+        return;
+      }
       windowAutoFit?.beginManualMove();
       windowAutoFit?.recordMove(screen.getCursorScreenPoint());
     });
