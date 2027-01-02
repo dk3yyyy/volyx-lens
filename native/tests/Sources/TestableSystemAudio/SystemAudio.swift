@@ -1,4 +1,5 @@
 import Foundation
+import Dispatch
 
 // Testable wrapper for the System Audio capture logic.
 // Extracts the pure logic from macos-system-audio.swift so it can be unit tested
@@ -43,6 +44,78 @@ public struct FrameBackpressure {
 /// Builds the `dropped` event payload emitted when writer backpressure drops PCM.
 public func droppedEventPayload(count: Int) -> [String: Any] {
     ["event": "dropped", "count": count, "samples": count * SystemAudioConstants.frameSamples]
+}
+
+/// Mirrors `FrameWriter` in native/macos-system-audio.swift with an injectable
+/// sink so tests can exercise the serial queue, backpressure counter, drop
+/// reporting order, sequence continuity, and synchronous drain without audio
+/// hardware or stdout capture. `writeFrame` in the production helper differs
+/// only in writing to stdout and latching a write failure.
+public final class TestableFrameWriter {
+    private let queue = DispatchQueue(label: "ai.volyx.lens.system-audio.test-writer")
+    private let lock = NSLock()
+    private var backpressure = FrameBackpressure()
+    private var sequence: UInt32 = 0
+    private var failed = false
+    private let write: (Data) -> Void
+
+    public init(write: @escaping (Data) -> Void) {
+        self.write = write
+    }
+
+    public func event(_ object: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: object), data.count <= 65_536 else { return }
+        enqueue(type: 1, payload: data, countsAsPCM: false)
+    }
+
+    public func pcm(_ data: Data) {
+        guard data.count == SystemAudioConstants.frameBytes else { return }
+        lock.lock()
+        if failed { lock.unlock(); return }
+        let reserved = backpressure.reserve()
+        lock.unlock()
+        guard reserved else { return }
+        enqueue(type: 2, payload: data, countsAsPCM: true)
+    }
+
+    public func drain() {
+        queue.sync {
+            self.writePendingDroppedEvent()
+        }
+    }
+
+    private func enqueue(type: UInt8, payload: Data, countsAsPCM: Bool) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            defer {
+                if countsAsPCM {
+                    self.lock.lock(); self.backpressure.release(); self.lock.unlock()
+                }
+            }
+            self.writePendingDroppedEvent()
+            self.writeFrame(type: type, payload: payload)
+        }
+    }
+
+    private func writePendingDroppedEvent() {
+        lock.lock()
+        let dropped = backpressure.takeDropped()
+        lock.unlock()
+        guard dropped > 0,
+              let data = try? JSONSerialization.data(withJSONObject: droppedEventPayload(count: dropped)),
+              data.count <= 65_536 else { return }
+        writeFrame(type: 1, payload: data)
+    }
+
+    private func writeFrame(type: UInt8, payload: Data) {
+        lock.lock()
+        let shouldWrite = !failed
+        let currentSequence = sequence
+        if shouldWrite { sequence &+= 1 }
+        lock.unlock()
+        guard shouldWrite else { return }
+        write(buildFrame(type: type, payload: payload, sequence: currentSequence))
+    }
 }
 
 public enum SystemAudioEventCode: String {

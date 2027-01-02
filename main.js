@@ -284,6 +284,14 @@ function publishSystemAudioLevel(pcm, now = Date.now()) {
 const systemAudioCapture = createSystemAudioCapture({
   app,
   onPcm: (pcm) => { publishSystemAudioLevel(pcm); acceptPcm('them', pcm); },
+  onDropped: ({ count, samples }) => {
+    // The macOS helper reports PCM frames discarded when its writer queue was
+    // saturated. Keep the loss visible instead of letting the transcript imply
+    // continuous coverage, and log the count for diagnostics.
+    const durationMs = Math.max(1, Math.round((samples / AUDIO_SAMPLE_RATE) * 1000));
+    console.log(`[system-audio] dropped ${count} PCM frame(s) under backpressure (${durationMs} ms)`);
+    send('transcript:gap', { ts: Date.now(), reason: 'system-audio-dropped', channels: ['them'], durationMs });
+  },
   onState: ({ state: sourceState, reason }) => {
     if (sourceState !== 'ready') send('audio:level', { channel: 'them', level: 0 });
     send('transcription:state', { status: 'source', channel: 'them', sourceState, ...(reason ? { reason } : {}) });
