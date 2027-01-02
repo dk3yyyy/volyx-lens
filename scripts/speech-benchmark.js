@@ -19,16 +19,31 @@ const DEFAULT_THRESHOLDS = Object.freeze({
   meanRtf: 0.5,
 });
 
+function mergeThresholds(overrides, defaults = DEFAULT_THRESHOLDS) {
+  if (overrides === undefined) return { ...defaults };
+  if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) {
+    throw new Error('Threshold overrides must be a JSON object.');
+  }
+  const merged = { ...defaults };
+  for (const [name, value] of Object.entries(overrides)) {
+    if (!Object.hasOwn(defaults, name)) throw new Error(`Unknown benchmark threshold: ${name}`);
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`Benchmark threshold ${name} must be a finite number.`);
+    merged[name] = value;
+  }
+  return merged;
+}
+
 function checkBenchmarkThresholds(summary, thresholds = DEFAULT_THRESHOLDS) {
+  const limits = mergeThresholds(thresholds);
   const violations = [];
   const lower = (name) => {
-    if (Number.isFinite(summary[name]) && Number.isFinite(thresholds[name]) && summary[name] > thresholds[name]) {
-      violations.push({ name, actual: summary[name], limit: thresholds[name] });
+    if (Number.isFinite(summary[name]) && Number.isFinite(limits[name]) && summary[name] > limits[name]) {
+      violations.push({ name, actual: summary[name], limit: limits[name] });
     }
   };
   const higher = (name) => {
-    if (Number.isFinite(summary[name]) && Number.isFinite(thresholds[name]) && summary[name] < thresholds[name]) {
-      violations.push({ name, actual: summary[name], limit: thresholds[name] });
+    if (Number.isFinite(summary[name]) && Number.isFinite(limits[name]) && summary[name] < limits[name]) {
+      violations.push({ name, actual: summary[name], limit: limits[name] });
     }
   };
   lower('meanWer');
@@ -121,7 +136,10 @@ function parseArgs(argv) {
     else if (value === '--include-overlays') args.includeOverlays = true;
     else if (value === '--check') args.check = true;
     else if (value === '--no-gpu-metrics') args.gpuMetrics = false;
-    else if (value.startsWith('--thresholds=')) args.thresholds = JSON.parse(fs.readFileSync(path.resolve(value.slice('--thresholds='.length)), 'utf8'));
+    else if (value.startsWith('--thresholds=')) {
+      const overrides = JSON.parse(fs.readFileSync(path.resolve(value.slice('--thresholds='.length)), 'utf8'));
+      args.thresholds = mergeThresholds(overrides);
+    }
     else throw new Error(`Unknown argument: ${value}`);
   }
   return args;
@@ -258,7 +276,7 @@ async function main() {
   }
 }
 
-module.exports = { audioDurationSeconds, median, mean, summarizeBenchmark, checkBenchmarkThresholds, DEFAULT_THRESHOLDS, processStats, parseArgs, runBenchmark, printSummary };
+module.exports = { audioDurationSeconds, median, mean, summarizeBenchmark, checkBenchmarkThresholds, DEFAULT_THRESHOLDS, mergeThresholds, processStats, parseArgs, runBenchmark, printSummary };
 
 if (require.main === module) {
   main().catch((error) => {

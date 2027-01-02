@@ -63,7 +63,7 @@ function speechWorkerBuildEnvironment({
   return result;
 }
 
-async function buildSpeechWorker(context = {}) {
+async function buildSpeechWorker(context = {}, { spawn = spawnSync } = {}) {
   const projectDir = context.appDir || path.resolve(__dirname, '..');
   const outputDir = path.join(projectDir, 'native-bin');
   const { target, output } = speechWorkerTarget(context);
@@ -81,15 +81,20 @@ async function buildSpeechWorker(context = {}) {
     : [];
   const env = speechWorkerBuildEnvironment({ platform, targetArch, cargoTargetDir });
 
-  const result = spawnSync('cargo', cargoBuildArgs({ manifest, target, features }), {
+  const result = spawn('cargo', cargoBuildArgs({ manifest, target, features }), {
     cwd: projectDir,
     env,
     encoding: 'utf8',
     maxBuffer: 8 * 1024 * 1024,
   });
-  if (result.status !== 0) {
-    const detail = String(result.stderr || result.stdout || '').trim().slice(-6000);
-    throw new Error(`Could not build the ${platform}/${targetArchFor(context)} local speech worker.${detail ? `\n${detail}` : ''}`);
+  if (result.error || result.status !== 0) {
+    const spawnDetail = result.error ? `spawn error: ${result.error.message || String(result.error)}` : '';
+    const signalDetail = result.signal ? `cargo terminated by signal ${result.signal}` : '';
+    const outputDetail = String(result.stderr || result.stdout || '').trim();
+    const detail = [outputDetail.slice(-5000), spawnDetail, signalDetail].filter(Boolean).join('\n').slice(-6000);
+    const error = new Error(`Could not build the ${platform}/${targetArchFor(context)} local speech worker.${detail ? `\n${detail}` : ''}`);
+    if (result.error) error.cause = result.error;
+    throw error;
   }
 
   const builtBinary = path.join(cargoTargetDir, target, 'release', output);

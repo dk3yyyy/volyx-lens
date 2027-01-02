@@ -55,6 +55,27 @@ const THRESHOLDS = Object.freeze({
   wer: 0.3,
 });
 
+function mergeThresholds(overrides, defaults = THRESHOLDS) {
+  if (overrides === undefined) return { ...defaults };
+  if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) {
+    throw new Error('Threshold overrides must be a JSON object.');
+  }
+  const merged = { ...defaults };
+  for (const [name, value] of Object.entries(overrides)) {
+    if (!Object.hasOwn(defaults, name)) throw new Error(`Unknown threshold: ${name}`);
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`Threshold ${name} must be a finite number.`);
+    merged[name] = value;
+  }
+  return merged;
+}
+
+function loadThresholds(argv = []) {
+  const thresholdsArg = argv.find((arg) => arg.startsWith('--thresholds='));
+  if (!thresholdsArg) return { ...THRESHOLDS };
+  const file = path.resolve(thresholdsArg.slice('--thresholds='.length));
+  return mergeThresholds(JSON.parse(fs.readFileSync(file, 'utf8')));
+}
+
 const CHUNK_MS = 50;
 const LEAD_MS = 500;
 // Trailing silence must exceed the VAD hangover (silenceMs 700) so the final
@@ -533,17 +554,18 @@ function summarize(rows) {
 }
 
 function checkThresholds(summary, thresholds = THRESHOLDS) {
+  const limits = mergeThresholds(thresholds);
   const violations = [];
   const enforce = (name, actual, limit) => {
     if (actual === null || actual === undefined || limit === null || limit === undefined) return;
     if (actual > limit) violations.push({ name, actual, limit });
   };
-  enforce('emptyTurnRate', summary.emptyTurnRate, thresholds.emptyTurnRate);
-  enforce('falseNegativeRate', summary.falseNegativeRate, thresholds.falseNegativeRate);
-  enforce('meanStartErrorMs', summary.meanStartErrorMs, thresholds.meanStartErrorMs);
-  enforce('meanEndErrorMs', summary.meanEndErrorMs, thresholds.meanEndErrorMs);
-  enforce('truncationCount', summary.truncationCount, thresholds.truncationCount);
-  enforce('wer', summary.werMean, thresholds.wer);
+  enforce('emptyTurnRate', summary.emptyTurnRate, limits.emptyTurnRate);
+  enforce('falseNegativeRate', summary.falseNegativeRate, limits.falseNegativeRate);
+  enforce('meanStartErrorMs', summary.meanStartErrorMs, limits.meanStartErrorMs);
+  enforce('meanEndErrorMs', summary.meanEndErrorMs, limits.meanEndErrorMs);
+  enforce('truncationCount', summary.truncationCount, limits.truncationCount);
+  enforce('wer', summary.werMean, limits.wer);
   return violations;
 }
 
@@ -608,12 +630,7 @@ async function main() {
   const reportOnly = args.includes('--report');
   const enforce = args.includes('--check');
   const neural = args.includes('--neural');
-  const thresholdsArg = args.find((arg) => arg.startsWith('--thresholds='));
-  let thresholds = THRESHOLDS;
-  if (thresholdsArg) {
-    const file = path.resolve(thresholdsArg.slice('--thresholds='.length));
-    thresholds = JSON.parse(fs.readFileSync(file, 'utf8'));
-  }
+  const thresholds = loadThresholds(args);
   if (neural) {
     const problem = neuralDetectorProblem();
     if (problem) throw new Error(problem);
@@ -711,5 +728,7 @@ module.exports = {
   summarize,
   coverageIssue,
   THRESHOLDS,
+  mergeThresholds,
+  loadThresholds,
   checkThresholds,
 };

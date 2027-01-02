@@ -17,18 +17,29 @@ Optional environment variable:
   VOLYX_LENS_SETTINGS_FILE=/absolute/path/to/volyx-lens-data.json
 `;
 
-function settingsPath() {
-  const override = process.env.VOLYX_LENS_SETTINGS_FILE;
+function settingsPath({
+  platform = process.platform,
+  env = process.env,
+  homedir = os.homedir,
+  existsSync = fs.existsSync,
+} = {}) {
+  const override = env.VOLYX_LENS_SETTINGS_FILE;
   if (override) return path.resolve(override);
-  if (process.platform === 'darwin') {
-    const current = path.join(os.homedir(), 'Library', 'Application Support', 'Volyx Lens', 'volyx-lens-data.json');
-    const legacy = path.join(os.homedir(), 'Library', 'Application Support', 'volyx-lens-legacy', 'settings.json');
-    return fs.existsSync(current) ? current : legacy;
+  if (platform === 'darwin') {
+    const current = path.join(homedir(), 'Library', 'Application Support', 'Volyx Lens', 'volyx-lens-data.json');
+    const legacy = path.join(homedir(), 'Library', 'Application Support', 'volyx-lens-legacy', 'settings.json');
+    return existsSync(current) ? current : legacy;
   }
-  const configHome = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  if (platform === 'win32') {
+    const appData = env.APPDATA || path.join(homedir(), 'AppData', 'Roaming');
+    const current = path.join(appData, 'Volyx Lens', 'volyx-lens-data.json');
+    const legacy = path.join(appData, 'volyx-lens-legacy', 'settings.json');
+    return existsSync(current) ? current : legacy;
+  }
+  const configHome = env.XDG_CONFIG_HOME || path.join(homedir(), '.config');
   const current = path.join(configHome, 'Volyx Lens', 'volyx-lens-data.json');
   const legacy = path.join(configHome, 'volyx-lens-legacy', 'settings.json');
-  return fs.existsSync(current) ? current : legacy;
+  return existsSync(current) ? current : legacy;
 }
 
 function redact(value, secret) {
@@ -128,7 +139,11 @@ async function probe() {
   });
 }
 
-probe().catch((error) => {
-  console.error(`FAILED: ${error.message}`);
-  process.exitCode = 1;
-});
+module.exports = { settingsPath, redact, probe };
+
+if (require.main === module) {
+  probe().catch((error) => {
+    console.error(`FAILED: ${error.message}`);
+    process.exitCode = 1;
+  });
+}

@@ -10,22 +10,33 @@ const path = require('node:path');
 const { runtimeFor, platformKey } = require('../src/whisper-runtime-manifest');
 const { sha256File } = require('./prepare-whisper-runtime');
 
-// Matches Contents/Resources/native (macOS) and resources/native (Windows,
-// Linux), so the check only accepts the resource directory the sidecar reads.
-const NATIVE_RESOURCES = /(?:^|[\\/])(?:Contents[\\/])?Resources[\\/]native[\\/]/i;
+// electron-builder names the unpacked application directory by target.
+// Searching only that directory keeps a stale build for another architecture
+// (for example linux-unpacked while packaging arm64) from satisfying the check.
+const UNPACKED_DIRECTORIES = Object.freeze({
+  'win32-x64': 'win-unpacked',
+  'linux-x64': 'linux-unpacked',
+  'linux-arm64': 'linux-arm64-unpacked',
+});
 
-function findPackagedBinary(root, fileName) {
-  if (!fs.existsSync(root)) return null;
-  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-    const value = path.join(root, entry.name);
-    if (entry.isDirectory()) {
-      const nested = findPackagedBinary(value, fileName);
-      if (nested) return nested;
-    } else if (entry.name === fileName && NATIVE_RESOURCES.test(value)) {
-      return value;
-    }
+function expectedNativeDirectory(distDir, { platform = process.platform, arch = process.arch } = {}) {
+  const key = platformKey({ platform, arch });
+  const unpacked = key ? UNPACKED_DIRECTORIES[key] : null;
+  if (!unpacked) return null;
+  return path.join(distDir, unpacked, 'resources', 'native');
+}
+
+function findPackagedBinary(distDir, fileName, { platform = process.platform, arch = process.arch } = {}) {
+  const directory = expectedNativeDirectory(distDir, { platform, arch });
+  if (!directory) return null;
+  const candidate = path.join(directory, fileName);
+  try {
+    const stat = fs.lstatSync(candidate);
+    if (!stat.isFile() || stat.isSymbolicLink()) return null;
+    return candidate;
+  } catch {
+    return null;
   }
-  return null;
 }
 
 // Throws on any mismatch so the CLI exits non-zero; returns { supported: false }
@@ -35,9 +46,10 @@ function verifyPackagedWhisper({ distDir, platform = process.platform, arch = pr
   const target = runtime === undefined ? runtimeFor({ platform, arch }) : runtime;
   if (!target) return { supported: false, target: platformKey({ platform, arch }) || `${platform}-${arch}` };
 
-  const binary = findPackagedBinary(distDir, target.binaryName);
+  const binary = findPackagedBinary(distDir, target.binaryName, { platform, arch });
   if (!binary) {
-    throw new Error(`The packaged app does not contain ${target.binaryName} under Resources/native (searched ${distDir}). The beforePack step did not provision it.`);
+    const expected = expectedNativeDirectory(distDir, { platform, arch });
+    throw new Error(`The packaged app does not contain ${target.binaryName} under Resources/native for ${platformKey({ platform, arch }) || `${platform}-${arch}`} (expected ${expected || path.join(distDir, 'Resources', 'native')}; searched ${distDir}). The beforePack step did not provision it.`);
   }
   const stat = fs.statSync(binary);
   if (!stat.isFile()) throw new Error(`The packaged ${target.binaryName} is not a regular file: ${binary}`);
@@ -96,6 +108,6 @@ function main(argv = process.argv.slice(2)) {
   }
 }
 
-module.exports = { verifyPackagedWhisper, findPackagedBinary, parseArgs, main };
+module.exports = { verifyPackagedWhisper, findPackagedBinary, expectedNativeDirectory, UNPACKED_DIRECTORIES, parseArgs, main };
 
 if (require.main === module) main();

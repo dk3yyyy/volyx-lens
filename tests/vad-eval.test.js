@@ -1,9 +1,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const {
   mulberry32, decodeWav, silencePcm, noisePcm, scaleToRms, mixPcm, insertSilenceGap,
   buildFixtures, fixtureHash, staleFixtureIds, buildRow, evaluatePcm, summarize, coverageIssue, normalizeText, wer,
-  THRESHOLDS, checkThresholds,
+  THRESHOLDS, mergeThresholds, loadThresholds, checkThresholds,
   neuralSegmentsToResult, evaluatePcmNeural, neuralDetectorProblem, NEURAL_OPTIONS,
 } = require('../scripts/vad-accuracy-eval');
 const { pcmToWav } = require('../src/wav');
@@ -124,6 +127,33 @@ test('THRESHOLDS covers every enforced metric', () => {
   for (const key of ['emptyTurnRate', 'falseNegativeRate', 'meanStartErrorMs', 'meanEndErrorMs', 'truncationCount', 'wer']) {
     assert.equal(typeof THRESHOLDS[key], 'number', `missing threshold ${key}`);
   }
+});
+
+test('partial threshold overrides keep the omitted VAD gates enabled', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'volyx-vad-thresholds-'));
+  try {
+    const file = path.join(directory, 'thresholds.json');
+    fs.writeFileSync(file, JSON.stringify({ wer: 0.5 }));
+    const thresholds = loadThresholds([`--thresholds=${file}`]);
+    assert.equal(thresholds.wer, 0.5);
+    assert.equal(thresholds.emptyTurnRate, THRESHOLDS.emptyTurnRate);
+    assert.equal(thresholds.meanEndErrorMs, THRESHOLDS.meanEndErrorMs);
+
+    const summary = {
+      emptyTurnRate: 0.5, falseNegativeRate: 0, truncationCount: 0,
+      meanStartErrorMs: 0, meanEndErrorMs: 0, werMean: null,
+    };
+    const violations = checkThresholds(summary, { wer: 0.5 });
+    assert.deepEqual(violations.map((violation) => violation.name), ['emptyTurnRate']);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('threshold overrides reject unknown gates and non-numeric limits', () => {
+  assert.throws(() => mergeThresholds({ notAGate: 1 }), /Unknown threshold/);
+  assert.throws(() => mergeThresholds({ wer: null }), /finite number/);
+  assert.throws(() => mergeThresholds([]), /JSON object/);
 });
 
 test('fixtureHash is stable for identical definitions and changes with any parameter', () => {
