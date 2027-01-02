@@ -2677,6 +2677,13 @@ function finalizeMeeting(reason = 'capture-stop', opts = {}) {
     // Listening inside one meeting cannot split it in two (VR-08).
     recordId: activeMeetingRecordId,
   });
+  if (result.reason === 'write_failed') {
+    // Nothing reached disk. Keep the finalized boundary and recovery draft so
+    // these turns can be retried or restored, and flush the draft now before a
+    // new-session/quit reset can drop the in-memory transcript.
+    persistMeetingRecovery({ immediate: true });
+    return result;
+  }
   if (result.saved && result.id) activeMeetingRecordId = result.id;
   // A new session means the next stop belongs to a fresh record.
   if (reason === 'new-session') activeMeetingRecordId = null;
