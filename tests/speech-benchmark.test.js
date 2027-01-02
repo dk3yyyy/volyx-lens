@@ -10,6 +10,8 @@ const {
   median,
   summarizeBenchmark,
   checkBenchmarkThresholds,
+  DEFAULT_THRESHOLDS,
+  mergeThresholds,
   runBenchmark,
   processStats,
   parseArgs,
@@ -91,6 +93,31 @@ test('benchmark args select a validated compute backend', () => {
 test('benchmark args can disable optional GPU sampling', () => {
   assert.equal(parseArgs(['--no-gpu-metrics']).gpuMetrics, false);
   assert.equal(parseArgs([]).gpuMetrics, true);
+});
+
+test('partial benchmark threshold overrides keep the omitted gates enabled', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'volyx-speech-thresholds-'));
+  try {
+    const file = path.join(directory, 'thresholds.json');
+    fs.writeFileSync(file, JSON.stringify({ meanWer: 0.3 }));
+    const args = parseArgs([`--thresholds=${file}`]);
+    assert.equal(args.thresholds.meanWer, 0.3);
+    assert.equal(args.thresholds.completeness, DEFAULT_THRESHOLDS.completeness);
+    assert.equal(args.thresholds.medianLatencyMs, DEFAULT_THRESHOLDS.medianLatencyMs);
+
+    const summary = {
+      meanWer: 0.1, completeness: 0.5, emptyRate: 0, medianLatencyMs: 10, meanRtf: 0.1,
+    };
+    const violations = checkBenchmarkThresholds(summary, { meanWer: 0.3 });
+    assert.deepEqual(violations.map((violation) => violation.name), ['completeness']);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('benchmark threshold overrides reject unknown gates and non-numeric limits', () => {
+  assert.throws(() => mergeThresholds({ meanWer: 'fast' }), /finite number/);
+  assert.throws(() => mergeThresholds({ medianJitter: 1 }), /Unknown benchmark threshold/);
 });
 
 test('benchmark summary printing handles measured and unavailable GPU metrics', () => {

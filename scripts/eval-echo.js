@@ -28,6 +28,7 @@ const LEAD_SAMPLES = Math.round(SAMPLE_RATE * 0.25); // MicEchoCoordinator delay
 const DURATION_S = 12;
 const ECHO_DELAY_MS = 60;
 const ECHO_GAIN = 0.25; // about -12 dB from playback to mic
+const DEFAULT_MODE_NAME = 'waveform residual (default)';
 
 const ROOMS = [
   { name: 'dry', reflections: [], tail: null },
@@ -37,7 +38,7 @@ const ROOMS = [
 
 const MODES = process.env.EVAL_MODES ? JSON.parse(process.env.EVAL_MODES) : [
   { name: 'correlation only (main a22f989)', options: { doubleTalkMode: 'residual', localResidualShareThreshold: 2, localFrameMarginDb: 99 } },
-  { name: 'waveform residual (default)', options: {} },
+  { name: DEFAULT_MODE_NAME, options: {} },
   { name: 'envelope (experimental)', options: { doubleTalkMode: 'envelope' } },
 ];
 
@@ -148,9 +149,30 @@ function share(part, whole) {
   return whole ? part / whole : null;
 }
 
+function checkEchoReport(report, modeName = DEFAULT_MODE_NAME) {
+  const defaults = report.find((entry) => entry.mode === modeName);
+  if (!defaults) return { failedRooms: [], missingMode: modeName };
+  const failedRooms = defaults.rooms
+    .filter((room) => room.loudDropped !== null && room.loudDropped > 0)
+    .map((room) => room.room);
+  return { failedRooms, missingMode: null };
+}
+
+function missingDefaultMode(modes, modeName = DEFAULT_MODE_NAME) {
+  return modes.some((entry) => entry && entry.name === modeName) ? null : modeName;
+}
+
 function main() {
   const json = process.argv.includes('--json');
   const check = process.argv.includes('--check');
+  if (check) {
+    const missing = missingDefaultMode(MODES);
+    if (missing) {
+      process.stderr.write(`eval-echo: --check requires the "${missing}" mode; EVAL_MODES did not include it.\n`);
+      process.exitCode = 1;
+      return;
+    }
+  }
   const remote = scaleTo(speech(DURATION_S, 11, 3.7), 0.1);
   const local = speech(DURATION_S, 29, 4.3);
   const noiseRandom = makeRandom(97);
@@ -194,13 +216,17 @@ function main() {
   }
 
   if (check) {
-    const defaults = report.find((entry) => entry.mode === 'waveform residual (default)') || report[0];
-    const failed = defaults.rooms.filter((room) => room.loudDropped !== null && room.loudDropped > 0);
-    if (failed.length) {
-      process.stderr.write(`eval-echo: default filter dropped speech louder than the echo in ${failed.map((room) => room.room).join(', ')}\n`);
+    const result = checkEchoReport(report);
+    if (result.missingMode) {
+      process.stderr.write(`eval-echo: --check requires the "${result.missingMode}" mode; EVAL_MODES did not include it.\n`);
+      process.exitCode = 1;
+    } else if (result.failedRooms.length) {
+      process.stderr.write(`eval-echo: default filter dropped speech louder than the echo in ${result.failedRooms.join(', ')}\n`);
       process.exitCode = 1;
     }
   }
 }
 
-main();
+module.exports = { DEFAULT_MODE_NAME, checkEchoReport, missingDefaultMode };
+
+if (require.main === module) main();

@@ -2,7 +2,10 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { speechWorkerTarget, cargoBuildArgs, speechWorkerBuildEnvironment } = require('../scripts/build-speech-worker');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { buildSpeechWorker, speechWorkerTarget, cargoBuildArgs, speechWorkerBuildEnvironment } = require('../scripts/build-speech-worker');
 
 test('speech worker target mapping covers every supported desktop architecture', () => {
   const cases = [
@@ -49,4 +52,38 @@ test('speech worker opts into Vulkan only for explicit non-Apple builds', () => 
   assert.deepEqual(cargoBuildArgs({ manifest: '/repo/Cargo.toml', target: 'x86_64-unknown-linux-gnu', features: ['transcribe-cpp/vulkan'] }), [
     'build', '--locked', '--release', '--manifest-path', '/repo/Cargo.toml', '--target', 'x86_64-unknown-linux-gnu', '--features', 'transcribe-cpp/vulkan',
   ]);
+});
+
+test('speech worker build failures surface spawnSync errors such as a missing cargo', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'volyx-speech-worker-build-'));
+  try {
+    const spawnError = Object.assign(new Error('spawnSync cargo ENOENT'), { code: 'ENOENT' });
+    await assert.rejects(
+      buildSpeechWorker({ appDir: directory, electronPlatformName: 'darwin', arch: 'x64' }, {
+        spawn: () => ({ status: null, error: spawnError, stdout: '', stderr: '' }),
+      }),
+      (error) => {
+        assert.match(error.message, /Could not build the darwin\/x86_64 local speech worker/);
+        assert.match(error.message, /spawn error: spawnSync cargo ENOENT/);
+        assert.equal(error.cause, spawnError);
+        return true;
+      },
+    );
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('speech worker build failures still include captured cargo output', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'volyx-speech-worker-build-'));
+  try {
+    await assert.rejects(
+      buildSpeechWorker({ appDir: directory, electronPlatformName: 'linux', arch: 'x64' }, {
+        spawn: () => ({ status: 101, error: undefined, signal: null, stdout: '', stderr: 'error: could not compile speech-worker' }),
+      }),
+      /error: could not compile speech-worker/,
+    );
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });

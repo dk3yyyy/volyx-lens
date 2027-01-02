@@ -341,7 +341,59 @@ test('the verifier ignores a same-named file outside Resources/native', () => {
   const distDir = temporaryDir('volyx-whisper-dist-');
   fs.mkdirSync(path.join(distDir, 'linux-unpacked'), { recursive: true });
   fs.writeFileSync(path.join(distDir, 'linux-unpacked', 'whisper-server'), 'decoy');
-  assert.equal(findPackagedBinary(distDir, 'whisper-server'), null);
+  assert.equal(findPackagedBinary(distDir, 'whisper-server', { platform: 'linux', arch: 'x64' }), null);
+});
+
+test('the verifier only searches the unpacked directory for the requested architecture', () => {
+  const distDir = temporaryDir('volyx-whisper-dist-');
+  const binaryContents = Buffer.from('packaged server bytes');
+  const x64Dir = path.join(distDir, 'linux-unpacked', 'resources', 'native');
+  fs.mkdirSync(x64Dir, { recursive: true });
+  fs.writeFileSync(path.join(x64Dir, 'whisper-server'), binaryContents, { mode: 0o755 });
+  const base = {
+    platform: 'linux',
+    release: 'v0.0.0-test',
+    tag: 'btest',
+    binaryName: 'whisper-server',
+    binarySha256: sha256(binaryContents),
+    libraries: [],
+  };
+
+  assert.equal(verifyPackagedWhisper({
+    distDir, platform: 'linux', arch: 'x64', runtime: { ...base, arch: 'x64' },
+  }).supported, true, 'the x64 build satisfies an x64 check');
+  assert.throws(
+    () => verifyPackagedWhisper({ distDir, platform: 'linux', arch: 'arm64', runtime: { ...base, arch: 'arm64' } }),
+    /does not contain whisper-server/,
+    'an x64 build left in linux-unpacked must not satisfy the arm64 check',
+  );
+
+  const arm64Dir = path.join(distDir, 'linux-arm64-unpacked', 'resources', 'native');
+  fs.mkdirSync(arm64Dir, { recursive: true });
+  fs.writeFileSync(path.join(arm64Dir, 'whisper-server'), binaryContents, { mode: 0o755 });
+  assert.equal(verifyPackagedWhisper({
+    distDir, platform: 'linux', arch: 'arm64', runtime: { ...base, arch: 'arm64' },
+  }).supported, true, 'the arm64 build satisfies an arm64 check');
+});
+
+test('Windows verification looks under win-unpacked/resources/native', () => {
+  const distDir = temporaryDir('volyx-whisper-dist-');
+  const binaryContents = Buffer.from('MZ packaged server bytes');
+  const nativeDir = path.join(distDir, 'win-unpacked', 'resources', 'native');
+  fs.mkdirSync(nativeDir, { recursive: true });
+  fs.writeFileSync(path.join(nativeDir, 'whisper-server.exe'), binaryContents);
+  const runtime = {
+    platform: 'win32',
+    arch: 'x64',
+    release: 'v0.0.0-test',
+    tag: 'btest',
+    binaryName: 'whisper-server.exe',
+    binarySha256: sha256(binaryContents),
+    libraries: [],
+  };
+  assert.equal(findPackagedBinary(distDir, 'whisper-server.exe', { platform: 'win32', arch: 'x64' }), path.join(nativeDir, 'whisper-server.exe'));
+  assert.equal(verifyPackagedWhisper({ distDir, platform: 'win32', arch: 'x64', runtime }).supported, true);
+  assert.equal(findPackagedBinary(distDir, 'whisper-server.exe', { platform: 'linux', arch: 'x64' }), null);
 });
 
 test('the verifier skips targets whisper.cpp publishes no server for', () => {
