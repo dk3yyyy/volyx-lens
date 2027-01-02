@@ -1443,6 +1443,11 @@ enum RequestLine {
 /// is discarded in `fill_buf`-sized chunks until the newline so a runaway
 /// client cannot force an unbounded allocation before the size check.
 fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<RequestLine> {
+    // A CRLF terminator adds one raw byte (\r) beyond the logical line content,
+    // so allow one extra raw byte while buffering and enforce `limit` after the
+    // CR of a CRLF ending is stripped (including when \r and \n arrive in
+    // different `fill_buf` chunks).
+    let raw_limit = limit.saturating_add(1);
     let mut line: Vec<u8> = Vec::new();
     let mut oversized = false;
     loop {
@@ -1455,6 +1460,10 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<Req
             if oversized {
                 return Ok(RequestLine::TooLarge);
             }
+            // At EOF a trailing \r is not a CRLF terminator, so it is content.
+            if line.len() > limit {
+                return Ok(RequestLine::TooLarge);
+            }
             if line.is_empty() {
                 return Ok(RequestLine::Eof);
             }
@@ -1462,25 +1471,30 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<Req
         }
         if let Some(position) = available.iter().position(|byte| *byte == b'\n') {
             if !oversized {
-                if line.len() + position > limit {
+                if line.len() + position > raw_limit {
                     oversized = true;
                     line = Vec::new();
                 } else {
                     line.extend_from_slice(&available[..position]);
+                    // Match `BufRead::lines`: strip the carriage return of a
+                    // CRLF line before enforcing the logical line limit.
+                    if line.last() == Some(&b'\r') {
+                        line.pop();
+                    }
+                    if line.len() > limit {
+                        oversized = true;
+                        line = Vec::new();
+                    }
                 }
             }
             reader.consume(position + 1);
             if oversized {
                 return Ok(RequestLine::TooLarge);
             }
-            // Match `BufRead::lines`: strip the carriage return of a CRLF line.
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
             return Ok(RequestLine::Line(line));
         }
         if !oversized {
-            if line.len() + available.len() > limit {
+            if line.len() + available.len() > raw_limit {
                 oversized = true;
                 line = Vec::new();
             } else {
@@ -1609,8 +1623,7 @@ mod tests {
         bytes
     }
 
-    fn read_lines_for_test(input: &[u8], limit: usize) -> Vec<Result<Vec<u8>, ()>> {
-        let mut reader = io::Cursor::new(input.to_vec());
+    fn read_lines_with<R: io::BufRead>(mut reader: R, limit: usize) -> Vec<Result<Vec<u8>, ()>> {
         let mut lines = Vec::new();
         loop {
             match read_bounded_line(&mut reader, limit).expect("bounded line read") {
@@ -1619,6 +1632,10 @@ mod tests {
                 RequestLine::Line(line) => lines.push(Ok(line)),
             }
         }
+    }
+
+    fn read_lines_for_test(input: &[u8], limit: usize) -> Vec<Result<Vec<u8>, ()>> {
+        read_lines_with(io::Cursor::new(input.to_vec()), limit)
     }
 
     #[test]
@@ -1647,6 +1664,51 @@ mod tests {
         assert_eq!(lines, vec![Err::<Vec<u8>, ()>(())]);
         let lines = read_lines_for_test(b"", 8);
         assert!(lines.is_empty());
+    }
+
+    #[test]
+    fn bounded_request_reader_accepts_exact_limit_crlf_content() {
+        // The logical line is exactly at the limit; the \r belongs to the CRLF
+        // terminator and must not count against it.
+        let lines = read_lines_for_test(b"12345678\r\n123456789\r\n", 8);
+        assert_eq!(lines, vec![Ok(b"12345678".to_vec()), Err(())]);
+
+        // At EOF a trailing \r is content, not a CRLF terminator.
+        assert_eq!(
+            read_lines_for_test(b"1234567\r", 8),
+            vec![Ok(b"1234567\r".to_vec())]
+        );
+        assert_eq!(read_lines_for_test(b"12345678\r", 8), vec![Err(())]);
+    }
+
+    #[test]
+    fn bounded_request_reader_handles_buffer_crossings() {
+        // A valid line accumulated across several fill_buf chunks.
+        let split_valid = read_lines_with(
+            io::BufReader::with_capacity(4, io::Cursor::new(b"{\"id\":1}\n{\"id\":22}\n".to_vec())),
+            32,
+        );
+        assert_eq!(
+            split_valid,
+            vec![Ok(b"{\"id\":1}".to_vec()), Ok(b"{\"id\":22}".to_vec())]
+        );
+
+        // The \r and \n of an exact-limit CRLF line land in different fills.
+        let split_crlf = read_lines_with(
+            io::BufReader::with_capacity(3, io::Cursor::new(b"12345678\r\n".to_vec())),
+            8,
+        );
+        assert_eq!(split_crlf, vec![Ok(b"12345678".to_vec())]);
+
+        // An oversized line is drained across fills before the next request.
+        let drained = read_lines_with(
+            io::BufReader::with_capacity(
+                4,
+                io::Cursor::new(b"1234567890123\r\n{\"id\":2}\n".to_vec()),
+            ),
+            8,
+        );
+        assert_eq!(drained, vec![Err(()), Ok(br#"{"id":2}"#.to_vec())]);
     }
 
     #[test]
