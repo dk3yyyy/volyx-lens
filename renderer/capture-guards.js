@@ -35,6 +35,30 @@
     return platform === WINDOWS_PLATFORM && attempted !== true;
   }
 
+  // Per-session state for that rule. A click attempt consumes the gesture even
+  // if getDisplayMedia fails asynchronously; capture:state therefore must not
+  // retry it. A shortcut-initiated session (no click attempt) still gets one
+  // attempt when capture becomes active.
+  function createSystemAudioStartGate() {
+    let attempted = false;
+    return {
+      startFromGesture({ platform, systemEnabled, start } = {}) {
+        if (platform !== WINDOWS_PLATFORM || systemEnabled !== true || typeof start !== 'function') return false;
+        attempted = true;
+        start();
+        return true;
+      },
+      onCaptureState({ platform, start } = {}) {
+        if (!shouldStartSystemAudioOnActive({ platform, attempted }) || typeof start !== 'function') return false;
+        attempted = true;
+        start();
+        return true;
+      },
+      reset() { attempted = false; },
+      get attempted() { return attempted; },
+    };
+  }
+
   function channelCountOf(input) {
     if (!input) return null;
     let settings = input;
@@ -87,6 +111,7 @@
     WINDOWS_PLATFORM,
     displayMediaConstraints,
     shouldStartSystemAudioOnActive,
+    createSystemAudioStartGate,
     channelCountOf,
     hasNoInputChannels,
     isSelectableInput,

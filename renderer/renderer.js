@@ -1996,15 +1996,14 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       // both messages travel the same IPC channel in order. The click's user
       // gesture is still fresh when getDisplayMedia runs.
       const toggle = volyxLens.captureToggle();
-      if (turningOn && systemEnabled() && volyxLens.platform === 'win32') {
-        // Remember that this session's loopback attempt already consumed the
-        // click's user activation, even if it fails asynchronously.
-        systemAudioAttempted = true;
-        startSystemAudio();
-      }
+      if (turningOn) systemAudioGate.startFromGesture({
+        platform: volyxLens.platform,
+        systemEnabled: systemEnabled(),
+        start: startSystemAudio,
+      });
       await toggle;
     } catch (error) {
-      if (turningOn) systemAudioAttempted = false;
+      if (turningOn) systemAudioGate.reset();
       showStatus(error && error.message ? error.message : 'Listening state could not be changed.');
     } finally {
       button.disabled = false;
@@ -2016,7 +2015,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
   let micCapture = null, sysCapture = null;
   let micStartPromise = null, sysStartPromise = null;
   let captureEpoch = 0;
-  let systemAudioAttempted = false;
+  const systemAudioGate = captureGuards.createSystemAudioStartGate();
 
   function setAudioHealth(channel, status, level = null) {
     const isMic = channel === 'you';
@@ -2091,7 +2090,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     if (unexpectedTrackEndPromise) return unexpectedTrackEndPromise;
     unexpectedTrackEndPromise = (async () => {
       captureEpoch += 1;
-      systemAudioAttempted = false;
+      systemAudioGate.reset();
       await Promise.all([stopMic(), stopSystemAudio()]);
       await volyxLens.captureStop();
       listeningActive = false;
@@ -2824,23 +2823,15 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       startSessionClock();
       if (micEnabled()) startMic(); else setAudioHealth('you', 'Disabled', 0);
       if (!systemEnabled()) setAudioHealth('them', 'Disabled', 0);
-      // Only Windows captures system audio in the renderer. macOS and Linux use
-      // main-process sources (ScreenCaptureKit helper / PulseAudio monitor), so
-      // starting loopback here as well would interleave two "Them" streams.
-      // A listener click already started it with a fresh user gesture; only a
-      // shortcut-initiated session needs capture:state to kick it off.
-      else if (captureGuards.shouldStartSystemAudioOnActive({
-        platform: volyxLens.platform,
-        attempted: systemAudioAttempted,
-      })) {
-        systemAudioAttempted = true;
-        startSystemAudio();
-      }
+      // Only Windows captures system audio in the renderer. The gate lets a
+      // shortcut-initiated session start once and never repeats a click's
+      // failed getDisplayMedia attempt without fresh user activation.
+      else systemAudioGate.onCaptureState({ platform: volyxLens.platform, start: startSystemAudio });
     } else {
       meetingDetectedSince = null;
       $('#meeting-indicator').classList.add('hidden');
       captureEpoch += 1;
-      systemAudioAttempted = false;
+      systemAudioGate.reset();
       stopSessionClock();
       stopMic();
       if (volyxLens.platform === 'win32') stopSystemAudio();
