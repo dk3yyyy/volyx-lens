@@ -63,6 +63,38 @@ test('macOS release check still rejects forbidden entitlements and missing confi
   }), []);
 });
 
+test('macOS release check ignores XML comments when reading entitlement values', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const plist = fs.readFileSync(path.join(root, 'build', 'entitlements.mac.plist'), 'utf8');
+
+  const commentedTrueBeforeFalse = plist.replace(
+    /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\s*\/>/,
+    '<!-- <key>com.apple.security.cs.allow-jit</key>\n  <true/> -->\n  <key>com.apple.security.cs.allow-jit</key>\n  <false/>',
+  );
+  assert.notEqual(commentedTrueBeforeFalse, plist);
+  assert.match(
+    checkMacRelease({ pkg, entitlements: commentedTrueBeforeFalse, entitlementsPathExists: true }).join('\n'),
+    /Entitlement must be set to true: com\.apple\.security\.cs\.allow-jit/,
+    'a commented-out true value must not hide the real false value',
+  );
+
+  const commentedBetweenKeyAndValue = plist.replace(
+    /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\s*\/>/,
+    '<key>com.apple.security.cs.allow-jit</key>\n  <!-- Electron requires JIT -->\n  <true/>',
+  );
+  assert.deepEqual(
+    entitlementErrors(commentedBetweenKeyAndValue),
+    [],
+    'a comment between the key and its true value must not cause a rejection',
+  );
+
+  const commentedForbidden = plist.replace(
+    '</dict>',
+    '<!-- <key>com.apple.security.cs.disable-library-validation</key><true/> -->\n</dict>',
+  );
+  assert.deepEqual(entitlementErrors(commentedForbidden), [], 'a commented-out forbidden key is not present');
+});
+
 test('secret scanner covers source extensions, config formats, and extensionless files', () => {
   const directory = temporaryDirectory('volyx-secret-scan-');
   try {
@@ -140,7 +172,7 @@ test('Azure realtime probe reads Windows settings from APPDATA', () => {
     homedir: () => '/tmp/unused-home',
     existsSync: () => false,
   });
-  assert.equal(legacy, path.join(appData, 'volyx-lens-legacy', 'settings.json'));
+  assert.equal(legacy, path.join(appData, 'volyx-lens-legacy', 'volyx-lens-data.json'));
 
   const fallback = settingsPath({
     platform: 'win32',
@@ -148,22 +180,30 @@ test('Azure realtime probe reads Windows settings from APPDATA', () => {
     homedir: () => '/tmp/win-home',
     existsSync: () => false,
   });
-  assert.equal(fallback, path.join('/tmp/win-home', 'AppData', 'Roaming', 'volyx-lens-legacy', 'settings.json'));
+  assert.equal(fallback, path.join('/tmp/win-home', 'AppData', 'Roaming', 'volyx-lens-legacy', 'volyx-lens-data.json'));
 });
 
 test('Azure realtime probe keeps macOS and Linux settings paths and explicit overrides', () => {
-  assert.equal(settingsPath({
+  const macCurrent = settingsPath({
     platform: 'darwin',
     env: {},
     homedir: () => '/tmp/mac-home',
     existsSync: () => true,
-  }), path.join('/tmp/mac-home', 'Library', 'Application Support', 'Volyx Lens', 'volyx-lens-data.json'));
+  });
+  assert.equal(macCurrent, path.join('/tmp/mac-home', 'Library', 'Application Support', 'Volyx Lens', 'volyx-lens-data.json'));
+  const macLegacy = settingsPath({
+    platform: 'darwin',
+    env: {},
+    homedir: () => '/tmp/mac-home',
+    existsSync: () => false,
+  });
+  assert.equal(macLegacy, path.join('/tmp/mac-home', 'Library', 'Application Support', 'volyx-lens-legacy', 'volyx-lens-data.json'));
   assert.equal(settingsPath({
     platform: 'linux',
     env: { XDG_CONFIG_HOME: '/tmp/xdg' },
     homedir: () => '/tmp/linux-home',
     existsSync: () => false,
-  }), path.join('/tmp/xdg', 'volyx-lens-legacy', 'settings.json'));
+  }), path.join('/tmp/xdg', 'volyx-lens-legacy', 'volyx-lens-data.json'));
   assert.equal(settingsPath({
     platform: 'win32',
     env: { APPDATA: '/tmp/win-appdata', VOLYX_LENS_SETTINGS_FILE: '/tmp/override.json' },

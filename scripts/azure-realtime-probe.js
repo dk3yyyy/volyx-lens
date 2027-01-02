@@ -27,18 +27,18 @@ function settingsPath({
   if (override) return path.resolve(override);
   if (platform === 'darwin') {
     const current = path.join(homedir(), 'Library', 'Application Support', 'Volyx Lens', 'volyx-lens-data.json');
-    const legacy = path.join(homedir(), 'Library', 'Application Support', 'volyx-lens-legacy', 'settings.json');
+    const legacy = path.join(homedir(), 'Library', 'Application Support', 'volyx-lens-legacy', 'volyx-lens-data.json');
     return existsSync(current) ? current : legacy;
   }
   if (platform === 'win32') {
     const appData = env.APPDATA || path.join(homedir(), 'AppData', 'Roaming');
     const current = path.join(appData, 'Volyx Lens', 'volyx-lens-data.json');
-    const legacy = path.join(appData, 'volyx-lens-legacy', 'settings.json');
+    const legacy = path.join(appData, 'volyx-lens-legacy', 'volyx-lens-data.json');
     return existsSync(current) ? current : legacy;
   }
   const configHome = env.XDG_CONFIG_HOME || path.join(homedir(), '.config');
   const current = path.join(configHome, 'Volyx Lens', 'volyx-lens-data.json');
-  const legacy = path.join(configHome, 'volyx-lens-legacy', 'settings.json');
+  const legacy = path.join(configHome, 'volyx-lens-legacy', 'volyx-lens-data.json');
   return existsSync(current) ? current : legacy;
 }
 

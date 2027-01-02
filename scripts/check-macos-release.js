@@ -11,23 +11,28 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function stripXmlComments(value) {
+  return String(value).replace(/<!--[\s\S]*?-->/g, '');
+}
+
 // Electron needs JIT; it does not need unsigned executable memory or a disabled
 // library check. Those two widen the Hardened Runtime for anything loaded into
 // the signed bundle, so their absence is part of the release contract (VR-24).
 // A key mapped to <false/> does not enable JIT, so the value is checked too.
 function entitlementErrors(entitlements = '') {
+  const content = stripXmlComments(entitlements);
   const errors = [];
   for (const key of REQUIRED_ENTITLEMENTS) {
-    const present = entitlements.includes(`<key>${key}</key>`);
+    const present = content.includes(`<key>${key}</key>`);
     if (!present) {
       errors.push(`Missing entitlement: ${key}`);
       continue;
     }
-    const enabled = new RegExp(`<key>${escapeRegExp(key)}</key>\\s*<true\\s*/>`).test(entitlements);
+    const enabled = new RegExp(`<key>${escapeRegExp(key)}</key>\\s*<true\\s*/>`).test(content);
     if (!enabled) errors.push(`Entitlement must be set to true: ${key}`);
   }
   for (const key of FORBIDDEN_ENTITLEMENTS) {
-    if (entitlements.includes(`<key>${key}</key>`)) errors.push(`Entitlement must not be present: ${key}`);
+    if (content.includes(`<key>${key}</key>`)) errors.push(`Entitlement must not be present: ${key}`);
   }
   return errors;
 }
