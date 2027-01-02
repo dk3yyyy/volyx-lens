@@ -171,6 +171,21 @@ test('an exited child from a previous start does not clobber a newer child', () 
   sidecar._watchChild(first);
   first.emit('exit', 1, null);
   assert.equal(sidecar.child, second, 'the newer child handle is preserved');
+  assert.equal(sidecar.state, 'ready', 'the newer child is still considered running');
+  assert.equal(sidecar.running, true);
+});
+
+test('an error from a previous child does not mark a newer child idle', () => {
+  const sidecar = new WhisperSidecar({ modelId: 'tiny' });
+  const first = new EventEmitter();
+  const second = new EventEmitter();
+  sidecar.child = second;
+  sidecar._setState('ready');
+  sidecar._watchChild(first);
+  first.emit('error', new Error('ENOENT'));
+  assert.equal(sidecar.child, second);
+  assert.equal(sidecar.state, 'ready');
+  assert.equal(sidecar.running, true);
 });
 
 test('resolveWhisperBinary returns the VOLYX_LENS_WHISPER_SIDECAR_BIN path when executable', () => {

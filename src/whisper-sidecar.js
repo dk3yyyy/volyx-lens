@@ -389,7 +389,9 @@ class WhisperSidecar {
   // instead of continuing to send inference requests to a dead process.
   _watchChild(child) {
     const onExit = () => {
-      if (this.child === child) this.child = null;
+      // An old child's late exit/error must not mark a replacement child idle.
+      if (this.child !== child) return;
+      this.child = null;
       this._setState('idle');
     };
     child.on('exit', onExit);
