@@ -225,14 +225,61 @@ test('a signed macOS set without its updater metadata is rejected', () => {
 test('a merged macOS publish directory passes when the check is scoped by --arch', () => {
   const merged = [
     MAC_ARM64_ZIP,
+    `${MAC_ARM64_ZIP}.sha256`,
     MAC_ARM64_DMG,
+    `${MAC_ARM64_DMG}.sha256`,
     MAC_ARM64_META,
     'volyx-lens-0.7.6-mac-x64.zip',
+    'volyx-lens-0.7.6-mac-x64.zip.sha256',
     'volyx-lens-0.7.6-mac-x64.dmg',
+    'volyx-lens-0.7.6-mac-x64.dmg.sha256',
     'latest-x64-mac.yml',
   ];
   expectOk({ platform: 'darwin', signed: true, arch: 'arm64', files: merged });
   expectOk({ platform: 'darwin', signed: true, arch: 'x64', files: merged });
+});
+
+test('macOS requires both archives, their checksums, and only macOS metadata', () => {
+  expectProblems(
+    { platform: 'darwin', signed: true, arch: 'arm64', files: [MAC_ARM64_ZIP, `${MAC_ARM64_ZIP}.sha256`, MAC_ARM64_META] },
+    [/missing a \.dmg archive/],
+  );
+  expectProblems(
+    { platform: 'darwin', signed: true, arch: 'arm64', files: [MAC_ARM64_ZIP, MAC_ARM64_DMG, MAC_ARM64_META] },
+    [/no checksum/, /\.zip\.sha256/, /\.dmg\.sha256/],
+  );
+  expectProblems(
+    {
+      platform: 'darwin',
+      signed: true,
+      arch: 'arm64',
+      files: [MAC_ARM64_ZIP, `${MAC_ARM64_ZIP}.sha256`, MAC_ARM64_DMG, `${MAC_ARM64_DMG}.sha256`, MAC_ARM64_META, 'latest.yml'],
+    },
+    [/unexpected channel file latest\.yml/],
+  );
+});
+
+test('Windows rejects a wrong-architecture installer and stray Windows metadata', () => {
+  expectProblems(
+    { platform: 'win32', arch: 'arm64', files: [WIN_EXE, WIN_SHA] },
+    [/not a valid arm64 installer/],
+  );
+  expectProblems(
+    { platform: 'win32', signed: true, arch: 'x64', files: [WIN_EXE, WIN_SHA, 'latest-x64.yml'] },
+    [/unexpected channel file latest-x64\.yml/, /missing latest\.yml/],
+  );
+});
+
+test('Linux rejects stray metadata and a stale other-architecture artifact', () => {
+  expectProblems(
+    { platform: 'linux', arch: 'x64', files: [LINUX_X64_APPIMAGE, `${LINUX_X64_APPIMAGE}.sha256`, LINUX_X64_META, 'latest.yml'] },
+    [/unexpected channel file latest\.yml/],
+  );
+  const stale = 'volyx-lens-0.8.0-linux-arm64.AppImage';
+  expectProblems(
+    { platform: 'linux', arch: 'x64', files: [LINUX_X64_APPIMAGE, `${LINUX_X64_APPIMAGE}.sha256`, LINUX_X64_META, stale, `${stale}.sha256`] },
+    [/mixed release versions/],
+  );
 });
 
 test('duplicate macOS archives for the same architecture are rejected', () => {

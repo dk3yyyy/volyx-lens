@@ -54,6 +54,11 @@ function metadataNameFor(platform, arch) {
   return channelFileFor({ platform, arch, channel: releaseChannel(platform, arch) });
 }
 
+function linuxMetadataFamily(name, arch) {
+  const tokens = arch === 'x64' ? ['x64', 'x86_64'] : ['arm64'];
+  return new RegExp(`^latest-(?:${arch}-linux(?:-(?:${tokens.join('|')}))?|${arch}|linux-(?:${tokens.join('|')}))\\.yml$`, 'i').test(name);
+}
+
 function isExtension(name, extension) {
   return name.toLowerCase().endsWith(extension);
 }
@@ -122,26 +127,43 @@ function deriveArch(platform, files) {
   return { arch: arches.length === 1 ? arches[0] : null, arches };
 }
 
-function verifyWindows(files, signed, metadataMode, problems) {
+function verifyWindows(files, arch, signed, metadataMode, problems) {
+  const label = arch ? `win32/${arch}` : 'win32';
   const installers = files.filter((name) => isExtension(name, '.exe'));
   if (installers.length === 0) {
     problems.push('win32: missing the installer; exactly one *.exe is published');
   } else if (installers.length > 1) {
     problems.push(`win32: expected exactly one *.exe installer, found ${installers.length}: ${describe(installers)}; a re-run must not upload a second build`);
   }
-  for (const installer of installers) requireChecksum(files, installer, 'win32', problems);
+  for (const installer of installers) {
+    const installerArch = archOfArtifact(installer);
+    if (!versionOf(installer)) {
+      problems.push(`${label}: ${installer} is not a recognized volyx-lens installer name`);
+    }
+    if (arch && installerArch !== arch) {
+      problems.push(`${label}: ${installer} is not a valid ${arch} installer (found ${installerArch || 'unknown'})`);
+    }
+    requireChecksum(files, installer, label, problems);
+  }
 
-  const hasLatest = files.some((name) => name.toLowerCase() === 'latest.yml');
+  const metadata = files.filter((name) => isMetadata(name));
   if (metadataMode === 'none') {
-    if (hasLatest) {
-      problems.push('win32: latest.yml is published, but this build intentionally publishes no updater metadata');
+    for (const name of metadata) {
+      problems.push(`${label}: ${name} is a channel file, but this build intentionally publishes no updater metadata`);
     }
   } else if (signed) {
-    if (!hasLatest) {
+    if (!metadata.some((name) => name.toLowerCase() === 'latest.yml')) {
       problems.push('win32 (signed): missing latest.yml; a signed installer must keep its update channel');
     }
-  } else if (hasLatest) {
-    problems.push('win32 (unsigned): latest.yml is published; an unsigned installer must not advertise an update channel');
+    for (const name of metadata) {
+      if (name.toLowerCase() !== 'latest.yml') {
+        problems.push(`${label} (signed): unexpected channel file ${name}; only latest.yml is published for Windows`);
+      }
+    }
+  } else {
+    for (const name of metadata) {
+      problems.push(`win32 (unsigned): ${name} is published; an unsigned installer must not advertise an update channel`);
+    }
   }
 }
 
@@ -179,6 +201,12 @@ function verifyLinux(files, arch, metadataMode, problems) {
   } else if (family[0].toLowerCase() !== expected.toLowerCase()) {
     problems.push(`${label}: ${family[0]} is not the name clients request; expected ${expected}`);
   }
+  const otherArchitecture = arch === 'x64' ? 'arm64' : 'x64';
+  for (const name of metadata) {
+    if (family.includes(name)) continue;
+    if (linuxMetadataFamily(name, otherArchitecture)) continue;
+    problems.push(`${label}: unexpected channel file ${name}; expected ${expected} or the other architecture's channel file`);
+  }
 }
 
 function verifyDarwin(files, arch, signed, metadataMode, problems) {
@@ -194,16 +222,44 @@ function verifyDarwin(files, arch, signed, metadataMode, problems) {
     }
   } else {
     const expected = metadataNameFor('darwin', arch);
+    const otherExpected = metadataNameFor('darwin', arch === 'x64' ? 'arm64' : 'x64');
     if (!metadata.some((name) => name.toLowerCase() === expected.toLowerCase())) {
       problems.push(`${label} (signed): missing ${expected}, the updater metadata electron-updater requests`);
+    }
+    for (const name of metadata) {
+      const lower = name.toLowerCase();
+      if (lower !== expected.toLowerCase() && lower !== otherExpected.toLowerCase()) {
+        problems.push(`${label} (signed): unexpected channel file ${name}; expected ${expected} or ${otherExpected}`);
+      }
     }
   }
 
   for (const extension of ['.zip', '.dmg']) {
     const archives = files.filter((name) => isExtension(name, extension) && archOfArtifact(name) === arch);
-    if (archives.length > 1) {
+    if (archives.length === 0) {
+      problems.push(`${label}: missing a ${extension} archive; publish one ${extension} for ${arch}`);
+    } else if (archives.length > 1) {
       problems.push(`${label}: duplicate ${extension} archives: ${describe(archives)}; exactly one build is published per architecture`);
     }
+    for (const archive of archives) requireChecksum(files, archive, label, problems);
+  }
+}
+
+function verifyArtifactVersions(files, platform, problems) {
+  const versions = new Map();
+  for (const name of files) {
+    const artifact =
+      (platform === 'win32' && isExtension(name, '.exe'))
+      || (platform === 'linux' && isExtension(name, '.appimage'))
+      || (platform === 'darwin' && (isExtension(name, '.zip') || isExtension(name, '.dmg')));
+    if (!artifact) continue;
+    const version = versionOf(name);
+    if (!version) continue;
+    if (!versions.has(version)) versions.set(version, []);
+    versions.get(version).push(name);
+  }
+  if (versions.size > 1) {
+    problems.push(`${platform}: mixed release versions in the artifact set (${[...versions.keys()].join(', ')}); publish only one version`);
   }
 }
 
@@ -252,9 +308,10 @@ function verifyReleaseAssets(input) {
     }
   }
 
-  if (platform === 'win32') verifyWindows(files, signed, metadataMode, problems);
+  if (platform === 'win32') verifyWindows(files, arch, signed, metadataMode, problems);
   else if (platform === 'linux') verifyLinux(files, arch, metadataMode, problems);
   else verifyDarwin(files, arch, signed, metadataMode, problems);
+  verifyArtifactVersions(files, platform, problems);
 
   return { ok: problems.length === 0, problems };
 }
