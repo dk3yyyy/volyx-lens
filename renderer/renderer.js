@@ -5,6 +5,7 @@
   const { formatLastChecked } = window.volyxLensRelativeTime;
   const captureGuards = window.volyxLensCaptureGuards;
   const transcriptSearch = window.volyxLensTranscriptSearch;
+  const bootGuard = window.volyxLensBootGuard;
   const volyxLens = window.volyxLens; // exposed by preload
   const $ = (s) => document.querySelector(s);
 
@@ -2889,7 +2890,9 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     setBusy(false);
   });
   let statusTimer = null;
+  let startupErrorVisible = false;
   function showStatus(message) {
+    if (startupErrorVisible) return;
     const settingsScrim = document.getElementById('settings-scrim');
     if (settingsScrim && !settingsScrim.classList.contains('hidden')) {
       const settingsStatus = $('#s-status');
@@ -5874,61 +5877,67 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
 
   // ---- boot --------------------------------------------------------------
   (async function boot() {
-    try {
-    let existingTranscript;
-    let recovery;
-    let existingSuppressed;
-    [settings, personalContext, existingTranscript, taskContext, recovery, existingSuppressed] = await Promise.all([
-      volyxLens.settingsGet(),
-      volyxLens.personalContextGet(),
-      volyxLens.transcriptGet(),
-      volyxLens.taskContextGet(),
-      getRecoverySummary(),
-      volyxLens.transcriptSuppressedList(),
-    ]);
-    suppressedTranscript = normalizeSuppressedTranscriptEntries(existingSuppressed);
-    transcriptTurns = (Array.isArray(existingTranscript) ? existingTranscript : []).map((turn) => normalizeTranscriptTurn(turn)).filter(Boolean);
-    renderTaskContext(taskContext);
-    loadMeetingHistory({ quiet: true });
-    smartBtn.classList.toggle('on', !!settings.smart);
-    updateSmartToggleModelIds();
-    $('#assist-context').value = settings.assistContext || 'both';
-    clearMessages();
-    syncPlaceholder();
-    const st = await volyxLens.captureState();
-    listeningActive = !!st.active;
-    renderTranscriptWorkspace();
-    $('#live-dot').classList.toggle('off', !st.active);
-    updateListeningButton(st.active);
-    persistedTheme = normaliseAccentTheme(settings.appearance && settings.appearance.theme);
-    applyAccentTheme(settings.appearance && settings.appearance.theme, { persistHint: true });
-    if (!settings.onboarded) showOnboard();
-    else volyxLens.setModalState(false);
-    if (recovery && !recovery.unavailable) {
-      const started = Number.isFinite(recovery.startedAt) ? new Date(recovery.startedAt).toLocaleString() : 'an unknown time';
-      const totalTurns = Number.isFinite(recovery.totalTurns) ? recovery.totalTurns : recovery.turnCount;
-      const truncated = Number.isFinite(recovery.truncated) ? recovery.truncated : Math.max(0, totalTurns - recovery.turnCount);
-      const turnLabel = recovery.turnCount === 1 ? 'turn' : 'turns';
-      const clipped = Number.isFinite(recovery.clippedTurns) ? recovery.clippedTurns : 0;
-      const truncationNote = truncated > 0
-        ? ` The earliest ${truncated} ${truncated === 1 ? 'turn was' : 'turns were'} not saved because only the most recent turns are kept.`
-        : '';
-      const clippedNote = clipped > 0
-        ? ` ${clipped} long ${clipped === 1 ? 'turn was' : 'turns were'} shortened to the most recent text.`
-        : '';
-      $('#meeting-recovery-summary').textContent = `${recovery.turnCount} transcript ${turnLabel} from ${started} can be recovered.${truncationNote}${clippedNote}`;
-      volyxLens.setModalState(true);
-      meetingRecoveryDialog.showModal();
-    }
-      localizeKeyLabels();
-    } catch (error) {
-      showStatus(error && error.message
-        ? `Volyx Lens could not finish starting: ${error.message}`
-        : 'Volyx Lens could not finish starting.');
-    } finally {
-      // Main waits for this signal; always send it so a startup failure shows
-      // an error instead of leaving the window half-initialised.
-      volyxLens.rendererReady();
-    }
+    await bootGuard.runBoot({
+      start: async () => {
+        let existingTranscript;
+        let recovery;
+        let existingSuppressed;
+        [settings, personalContext, existingTranscript, taskContext, recovery, existingSuppressed] = await bootGuard.loadStartupData({
+          settingsGet: () => volyxLens.settingsGet(),
+          personalContextGet: () => volyxLens.personalContextGet(),
+          transcriptGet: () => volyxLens.transcriptGet(),
+          taskContextGet: () => volyxLens.taskContextGet(),
+          recoverySummary: () => getRecoverySummary(),
+          transcriptSuppressedList: () => volyxLens.transcriptSuppressedList(),
+        });
+        suppressedTranscript = normalizeSuppressedTranscriptEntries(existingSuppressed);
+        transcriptTurns = (Array.isArray(existingTranscript) ? existingTranscript : []).map((turn) => normalizeTranscriptTurn(turn)).filter(Boolean);
+        renderTaskContext(taskContext);
+        loadMeetingHistory({ quiet: true });
+        smartBtn.classList.toggle('on', !!settings.smart);
+        updateSmartToggleModelIds();
+        $('#assist-context').value = settings.assistContext || 'both';
+        clearMessages();
+        syncPlaceholder();
+        const st = await volyxLens.captureState();
+        listeningActive = !!st.active;
+        renderTranscriptWorkspace();
+        $('#live-dot').classList.toggle('off', !st.active);
+        updateListeningButton(st.active);
+        persistedTheme = normaliseAccentTheme(settings.appearance && settings.appearance.theme);
+        applyAccentTheme(settings.appearance && settings.appearance.theme, { persistHint: true });
+        if (!settings.onboarded) showOnboard();
+        else volyxLens.setModalState(false);
+        if (recovery && !recovery.unavailable) {
+          const started = Number.isFinite(recovery.startedAt) ? new Date(recovery.startedAt).toLocaleString() : 'an unknown time';
+          const totalTurns = Number.isFinite(recovery.totalTurns) ? recovery.totalTurns : recovery.turnCount;
+          const truncated = Number.isFinite(recovery.truncated) ? recovery.truncated : Math.max(0, totalTurns - recovery.turnCount);
+          const turnLabel = recovery.turnCount === 1 ? 'turn' : 'turns';
+          const clipped = Number.isFinite(recovery.clippedTurns) ? recovery.clippedTurns : 0;
+          const truncationNote = truncated > 0
+            ? ` The earliest ${truncated} ${truncated === 1 ? 'turn was' : 'turns were'} not saved because only the most recent turns are kept.`
+            : '';
+          const clippedNote = clipped > 0
+            ? ` ${clipped} long ${clipped === 1 ? 'turn was' : 'turns were'} shortened to the most recent text.`
+            : '';
+          $('#meeting-recovery-summary').textContent = `${recovery.turnCount} transcript ${turnLabel} from ${started} can be recovered.${truncationNote}${clippedNote}`;
+          volyxLens.setModalState(true);
+          meetingRecoveryDialog.showModal();
+        }
+        localizeKeyLabels();
+      },
+      presentError: (message) => {
+        startupErrorVisible = true;
+        bootGuard.revealStartupError({
+          doc: document,
+          bridge: volyxLens,
+          message,
+          onDismiss: () => { startupErrorVisible = false; },
+        });
+      },
+      // Main waits for this signal; always send it once so a startup failure
+      // shows an error instead of leaving the window half-initialised.
+      ready: () => volyxLens.rendererReady(),
+    });
   })();
 })();
