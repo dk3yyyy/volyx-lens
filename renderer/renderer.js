@@ -536,6 +536,9 @@
   let meetingHistoryRequest = 0;
   let meetingDetail = null;
   let meetingNotesText = '';
+  let meetingQaText = '';
+  let meetingQaBusy = false;
+  let meetingQaRequest = 0;
   let meetingMemoryEntries = [];
   // Unfinished editor text survives list rerenders. Entries leave this map only
   // after their own save or delete succeeds.
@@ -1299,6 +1302,60 @@
     } catch {}
   }
 
+  function localCitationClock(ts) {
+    if (!Number.isFinite(ts)) return '';
+    const date = new Date(ts);
+    const pad = (value) => String(value).padStart(2, '0');
+    return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  }
+
+  function resetMeetingQa() {
+    meetingQaRequest += 1;
+    meetingQaBusy = false;
+    meetingQaText = '';
+    const input = $('#meeting-qa-input');
+    if (input) { input.value = ''; input.disabled = false; }
+    const button = $('#meeting-qa-ask');
+    if (button) button.disabled = false;
+    const out = $('#meeting-qa-output');
+    if (out) { out.classList.add('hidden'); out.replaceChildren(); }
+    const coverage = $('#meeting-qa-coverage');
+    if (coverage) { coverage.classList.add('hidden'); coverage.textContent = ''; }
+  }
+
+  // Timestamps in the answer become buttons that scroll to that turn. Built
+  // with text nodes, never innerHTML: a model answer is plain text and must not
+  // be able to inject markup.
+  function renderMeetingAnswer(text = meetingQaText) {
+    const out = $('#meeting-qa-output');
+    if (!out) return;
+    out.replaceChildren();
+    const pattern = /\[(\d{2}:\d{2}:\d{2})\]/g;
+    let last = 0;
+    let match;
+    while ((match = pattern.exec(text))) {
+      if (match.index > last) out.append(document.createTextNode(text.slice(last, match.index)));
+      const citation = match[1];
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'citation-chip';
+      chip.textContent = citation;
+      chip.title = 'Show this part of the transcript';
+      chip.addEventListener('click', () => {
+        const turns = readableMeetingTurns();
+        const index = turns.findIndex((turn) => localCitationClock(turn.ts) === citation);
+        const row = index >= 0 ? document.querySelectorAll('#meeting-history-turns .history-turn')[index] : null;
+        if (!row) { showStatus('That turn is not in the transcript view.'); return; }
+        row.scrollIntoView({ block: 'center' });
+        row.classList.add('citation-target');
+        setTimeout(() => row.classList.remove('citation-target'), 1600);
+      });
+      out.append(chip);
+      last = pattern.lastIndex;
+    }
+    if (last < text.length) out.append(document.createTextNode(text.slice(last)));
+  }
+
   async function openMeetingDetail(id) {
     try {
       const record = await volyxLens.historyGet(id);
@@ -1310,6 +1367,7 @@
       meetingDetailOpenerId = id;
       meetingNotesText = '';
       meetingViewMode = 'cleaned';
+      resetMeetingQa();
       const out = $('#meeting-notes-output');
       out.classList.add('hidden');
       out.textContent = '';
@@ -1340,6 +1398,7 @@
     meetingDetailOpenerId = null;
     meetingNotesText = '';
     meetingViewMode = 'cleaned';
+    resetMeetingQa();
     $('#meeting-notes-output').classList.add('hidden');
     $('#meeting-history-detail').classList.add('hidden');
     $('#meeting-history-list').classList.remove('hidden');
@@ -1453,6 +1512,59 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       if (stillOpen()) {
         if (notesNow) notesNow.textContent = original;
         memoryButton.disabled = !hasMeetingNotes(meetingDetail && meetingDetail.notes);
+      }
+    }
+  });
+
+  $('#meeting-qa-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!meetingDetail || meetingQaBusy) return;
+    const requestedId = meetingDetail.id;
+    const question = $('#meeting-qa-input').value.trim();
+    if (!question) { showStatus('Type a question about this meeting first.'); return; }
+    const stillOpen = () => !!meetingDetail && meetingDetail.id === requestedId;
+    const requestToken = ++meetingQaRequest;
+    meetingQaBusy = true;
+    meetingQaText = '';
+    const button = $('#meeting-qa-ask');
+    const input = $('#meeting-qa-input');
+    const out = $('#meeting-qa-output');
+    const coverage = $('#meeting-qa-coverage');
+    button.disabled = true;
+    input.disabled = true;
+    out.classList.remove('hidden');
+    out.textContent = '';
+    coverage.classList.add('hidden');
+    coverage.textContent = '';
+    try {
+      const result = await volyxLens.historyAsk(requestedId, question);
+      if (!stillOpen() || meetingQaRequest !== requestToken) return;
+      if (result && result.ok) {
+        meetingQaText = result.text || meetingQaText;
+        renderMeetingAnswer(meetingQaText);
+        if (result.truncated) {
+          coverage.textContent = `Answered from ${result.sourceCount} of ${result.totalTurns} turns selected for this question.`;
+          coverage.classList.remove('hidden');
+        }
+        if (!meetingQaText) showStatus('The provider returned an empty answer.');
+      } else if (result && result.code !== 'canceled') {
+        out.classList.add('hidden');
+        showStatus(result.message || 'That question could not be answered.');
+      } else {
+        out.classList.add('hidden');
+      }
+    } catch (error) {
+      if (meetingQaRequest === requestToken) out.classList.add('hidden');
+      showStatus(error && error.message ? error.message : 'That question could not be answered.');
+    } finally {
+      // Only the request that still owns the pane may re-enable its controls;
+      // a late answer for a meeting the user already left must not unlock the
+      // button of a different meeting's in-flight request.
+      if (meetingQaRequest === requestToken) {
+        meetingQaBusy = false;
+        button.disabled = false;
+        input.disabled = false;
+        if (stillOpen()) input.focus();
       }
     }
   });
@@ -2816,6 +2928,13 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     out.classList.remove('hidden');
     meetingNotesText += text;
     out.textContent = meetingNotesText;
+  });
+  volyxLens.on('history:ask-token', ({ id, text }) => {
+    if (!meetingDetail || meetingDetail.id !== id || !meetingQaBusy) return;
+    const out = $('#meeting-qa-output');
+    out.classList.remove('hidden');
+    meetingQaText += text;
+    out.textContent = meetingQaText;
   });
   volyxLens.on('transcript:partial', setPartialTranscript);
   volyxLens.on('transcript', addTranscriptTurn);

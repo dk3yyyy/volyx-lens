@@ -63,9 +63,9 @@ The preload script (`preload.js`) is the only sanctioned channel between the two
 | Audio streaming | `micPcm`, `systemPcm` |
 | Window | `setIgnoreMouse`, `setWindowCollapsed`, `setModalState`, `openPane` |
 | Lifecycle | `rendererReady`, `quit`, `relaunch`, `log` |
-| Events | `on(channel, cb)`, a filtered allowlist of 34 IPC channels, including `update:open` and `deeplink:open` |
+| Events | `on(channel, cb)`, a filtered allowlist of 35 IPC channels, including `update:open` and `deeplink:open` |
 
-The bridge exposes 112 members in total: 109 methods plus the `platform`, `audioConfig`, and `initialAccentTheme` values; the table groups the methods by purpose. Credentials are written through `settingsSet` (`apiKeyUpdates`), not a separate call.
+The bridge exposes 113 members in total: 110 methods plus the `platform`, `audioConfig`, and `initialAccentTheme` values; the table groups the methods by purpose. Credentials are written through `settingsSet` (`apiKeyUpdates`), not a separate call.
 
 The `on()` listener uses a strict allowlist of event channels. Any channel not in the allowlist is silently ignored, preventing the renderer from subscribing to unintended IPC traffic.
 

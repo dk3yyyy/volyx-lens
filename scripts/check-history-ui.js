@@ -161,7 +161,7 @@ let memories = [
   memoryEntry('memory-b', 'Saved memory B.', 1_700_000_090_000),
 ];
 let nextMemoryFailure = '';
-const calls = { participant: [], discard: [], deleteMany: [], deleteOne: [], backup: [], restore: [], undo: [], restoreTrash: 0, menu: [], clipboard: [], memoryList: 0, memoryEnable: [], memoryUpdate: [], memoryRemove: [], export: [], restoreSuppressed: [], slideSetEnabled: [] };
+const calls = { participant: [], discard: [], deleteMany: [], deleteOne: [], backup: [], restore: [], undo: [], restoreTrash: 0, menu: [], clipboard: [], memoryList: 0, memoryEnable: [], memoryUpdate: [], memoryRemove: [], export: [], ask: [], restoreSuppressed: [], slideSetEnabled: [] };
 
 let deletedRecords = [];
 
@@ -332,6 +332,18 @@ ipcMain.handle('history:recap', (_event, payload) => {
     return new Promise((resolve) => { deferredRecap.resolve = resolve; });
   }
   return { ok: false, code: 'error', message: 'not used in this harness' };
+});
+ipcMain.handle('history:ask', (_event, payload) => {
+  calls.ask.push(payload);
+  const record = records.find((entry) => entry.id === payload.id);
+  const ts = record && record.turns[0] ? record.turns[0].ts : null;
+  const date = new Date(ts);
+  const pad = (value) => String(value).padStart(2, '0');
+  const clock = Number.isFinite(ts)
+    ? `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+    : '00:00:00';
+  if (win) win.webContents.send('history:ask-token', { id: payload.id, text: 'The plan is on track ' });
+  return { ok: true, id: payload.id, text: `The plan is on track [${clock}].`, coverage: 'excerpts', truncated: true, sourceCount: 1, totalTurns: 3 };
 });
 ipcMain.handle('history:export', (_event, payload) => {
   calls.export.push(payload);
@@ -683,6 +695,47 @@ app.whenReady().then(async () => {
   })`);
   assert.equal(processedView.label, 'Processed');
   assert.match(processedView.firstText, /roadmap/, 'the processed view shows the saved deterministic wording');
+
+  // Ask this meeting: the question reaches the main process for the open
+  // meeting, the answer streams in, and a bracketed timestamp is a button that
+  // targets the matching turn rather than markup the model styled.
+  await run(win, `(() => {
+    const input = document.querySelector('#meeting-qa-input');
+    input.value = 'What is the plan?';
+    document.querySelector('#meeting-qa-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  })()`);
+  await waitForHost(() => calls.ask.length === 1, 'the meeting question to reach the main process');
+  assert.equal(calls.ask[0].id, 'meeting-a');
+  assert.equal(calls.ask[0].question, 'What is the plan?');
+  await waitFor(win, "document.querySelector('#meeting-qa-output .citation-chip') !== null", 'the answer with its citation');
+  const qaState = await run(win, `(() => {
+    const out = document.querySelector('#meeting-qa-output');
+    const chip = out.querySelector('.citation-chip');
+    chip.click();
+    const target = document.querySelector('#meeting-history-turns .history-turn.citation-target');
+    return {
+      hidden: out.classList.contains('hidden'),
+      text: out.textContent,
+      chip: chip.textContent,
+      chips: out.querySelectorAll('.citation-chip').length,
+      markupNodes: out.querySelectorAll('img, script, a').length,
+      targetIndex: target ? [...document.querySelectorAll('#meeting-history-turns .history-turn')].indexOf(target) : -1,
+      coverage: document.querySelector('#meeting-qa-coverage').textContent,
+      coverageHidden: document.querySelector('#meeting-qa-coverage').classList.contains('hidden'),
+      inputDisabled: document.querySelector('#meeting-qa-input').disabled,
+      inputValue: document.querySelector('#meeting-qa-input').value,
+    };
+  })()`);
+  assert.equal(qaState.hidden, false);
+  assert.match(qaState.text, /The plan is on track/);
+  assert.match(qaState.chip, /^\d{2}:\d{2}:\d{2}$/);
+  assert.equal(qaState.chips, 1);
+  assert.equal(qaState.markupNodes, 0, 'the answer is built from text nodes and buttons only');
+  assert.equal(qaState.targetIndex, 0, 'clicking the citation targets the first turn');
+  assert.match(qaState.coverage, /1 of 3 turns selected/);
+  assert.equal(qaState.coverageHidden, false);
+  assert.equal(qaState.inputDisabled, false);
+  assert.equal(qaState.inputValue, 'What is the plan?', 'the question stays so it can be edited or resent');
 
   await run(win, "document.querySelector('#meeting-view-toggle').click()");
   await waitFor(win, "document.querySelector('#meeting-view-toggle').textContent === 'Changes'", 'the changes view to render');

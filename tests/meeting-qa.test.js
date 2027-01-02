@@ -1,0 +1,77 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  MAX_QUESTION_CHARACTERS,
+  MEETING_QA_SYSTEM,
+  formatExcerpts,
+  selectExcerpts,
+  buildMeetingQuestionPrompt,
+} = require('../src/meeting-qa');
+
+function clock(hours, minutes, seconds) {
+  return new Date(2027, 0, 1, hours, minutes, seconds).getTime();
+}
+
+function meetingTurns(count) {
+  const turns = [];
+  for (let index = 0; index < count; index += 1) {
+    turns.push({
+      channel: index % 2 === 0 ? 'you' : 'them',
+      ts: clock(9, 0, 0) + index * 1000,
+      text: index === 40
+        ? 'The zephyr migration deadline is Friday and Priya owns the rollback plan.'
+        : `Turn ${index}: short discussion about routine planning and status items.`,
+    });
+  }
+  return turns;
+}
+
+test('a short meeting is sent in full and cited by local clock', () => {
+  const turns = meetingTurns(4);
+  const selected = selectExcerpts(turns, 'What happened?');
+  assert.equal(selected.coverage, 'full');
+  assert.equal(selected.truncated, false);
+  assert.equal(selected.selectedTurns, 4);
+  assert.equal(selected.totalTurns, 4);
+  assert.match(formatExcerpts(selected.excerpts), /^\[09:00:00 You\] Turn 0: /);
+  assert.match(formatExcerpts(selected.excerpts), /\n\[09:00:01 Them\] Turn 1: /);
+});
+
+test('a long meeting sends the chunks that match the question, in order', () => {
+  const turns = meetingTurns(120);
+  const selected = selectExcerpts(turns, 'Who owns the zephyr rollback and when is the deadline?', { maxChars: 4000 });
+  assert.equal(selected.coverage, 'excerpts');
+  assert.equal(selected.truncated, true);
+  assert.ok(selected.selectedTurns > 0 && selected.selectedTurns < 120);
+  assert.ok(selected.excerpts.some((turn) => /zephyr/.test(turn.text)), 'the matching turn is included');
+  assert.ok(formatExcerpts(selected.excerpts).length <= 4000, 'the excerpt block stays inside the budget');
+  const indexes = selected.excerpts.map((turn) => turn.ts);
+  assert.deepEqual(indexes, [...indexes].sort((left, right) => left - right), 'excerpts stay chronological');
+  assert.ok(selected.excerpts.some((turn) => turn.text.includes('Turn 0:')), 'the opening chunk is always offered');
+});
+
+test('a question with no shared words still returns bounded context', () => {
+  const turns = meetingTurns(120);
+  const selected = selectExcerpts(turns, 'qwertyuiop', { maxChars: 2500 });
+  assert.ok(selected.selectedTurns > 0);
+  assert.ok(formatExcerpts(selected.excerpts).length <= 2500);
+  assert.equal(selected.coverage, 'excerpts');
+});
+
+test('a meeting without transcript text selects nothing', () => {
+  const selected = selectExcerpts([{ channel: 'you', text: '   ' }], 'anything');
+  assert.deepEqual(selected.excerpts, []);
+  assert.equal(selected.coverage, 'empty');
+});
+
+test('the prompt carries the question, excerpts and no invented context', () => {
+  const turns = meetingTurns(2);
+  const prompt = buildMeetingQuestionPrompt({ question: 'What is the deadline?', turns });
+  assert.match(prompt, /^Question:\nWhat is the deadline\?/);
+  assert.match(prompt, /\[09:00:00 You\] Turn 0:/);
+  assert.match(prompt, /Answer the question from these excerpts only\.$/);
+  assert.match(MEETING_QA_SYSTEM, /Cite the bracketed timestamp/);
+  assert.equal(MAX_QUESTION_CHARACTERS, 2000);
+});

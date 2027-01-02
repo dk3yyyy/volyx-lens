@@ -562,6 +562,16 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .history-turn .history-time { color: var(--tx-mut); font-size: 10.5px; font-variant-numeric: tabular-nums; text-align: right; }
 .history-notes { border: 1px solid rgba(66,207,232,0.22); border-radius: 10px; background: rgba(66,207,232,0.05); padding: 7px 9px; color: var(--tx-2); font-size: 10px; line-height: 1.45; white-space: pre-wrap; -webkit-user-select: text; user-select: text; }
 .history-notes.hidden { display: none; }
+.history-qa { display: flex; gap: 5px; margin-top: 8px; }
+#meeting-qa-input { flex: 1 1 auto; min-width: 0; border: 1px solid color-mix(in srgb, var(--accent-soft) 15%, transparent); background: color-mix(in srgb, var(--accent-soft) 5.5%, transparent); color: var(--tx-2); border-radius: 6px; padding: 4px 7px; font: 600 10px var(--font); outline: none; }
+#meeting-qa-input:focus { border-color: var(--accent); }
+#meeting-qa-ask { font-size: 10.5px; white-space: nowrap; }
+.history-answer { border: 1px solid rgba(66,207,232,0.22); border-radius: 10px; background: rgba(66,207,232,0.05); padding: 7px 9px; color: var(--tx-2); font-size: 10px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.history-answer.hidden { display: none; }
+.history-answer .citation-chip { display: inline-block; margin: 0 1px; padding: 0 4px; border: 1px solid color-mix(in srgb, var(--cyan) 40%, transparent); border-radius: 4px; background: color-mix(in srgb, var(--cyan) 10%, transparent); color: var(--cyan); font: 600 10px var(--font); cursor: pointer; }
+.history-turn.citation-target { outline: 1px solid var(--cyan); outline-offset: 1px; }
+.history-qa-coverage { margin: 4px 0 0; color: var(--tx-mut); font-size: 10px; line-height: 1.35; }
+.history-qa-coverage.hidden { display: none; }
 /* Speaker activity is a sidecar timeline, deliberately styled apart from the
    transcript so a model slot never reads as a participant name. The list is
    bounded and scrolls: a busy call can produce thousands of segments and must

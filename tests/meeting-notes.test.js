@@ -204,6 +204,17 @@ test('preload exposes export and recap without a side-channel beyond allowed eve
   assert.match(preload, /historyRecap: \(id, confirmed = false\) => ipcRenderer\.invoke\('history:recap', \{ id, confirmed \}\)/);
   assert.match(preload, /'history:recap-token'/);
 });
+test('cited meeting questions are a trusted IPC route with their own token event', () => {
+  assert.match(main, /const \{ MEETING_QA_SYSTEM, MAX_QUESTION_CHARACTERS, selectExcerpts, buildMeetingQuestionPrompt \} = require\('\.\/src\/meeting-qa'\)/);
+  assert.match(main, /async function askMeetingRecord\(id, options = \{\}\)/);
+  assert.match(main, /handleTrusted\('history:ask'/);
+  assert.match(main, /send\('history:ask-token'/);
+  assert.match(main, /const question = String\(\(options && options\.question\) \|\| ''\)\.trim\(\)\.slice\(0, MAX_QUESTION_CHARACTERS\)/);
+  assert.match(preload, /historyAsk: \(id, question\) => ipcRenderer\.invoke\('history:ask', \{ id, question \}\)/);
+  assert.match(preload, /'history:ask-token'/);
+  assert.match(main, /if \(activeHistoryJob\) return \{ ok: false, code: 'history_busy', message: historyJobBusyMessage\(\) \};/);
+});
+
 function cleanedRecord(overrides = {}) {
   const record = sampleRecord(overrides);
   record.cleaned = {
