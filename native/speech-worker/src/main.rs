@@ -1432,6 +1432,66 @@ fn handle_request(
     (id, result)
 }
 
+enum RequestLine {
+    Line(Vec<u8>),
+    TooLarge,
+    Eof,
+}
+
+/// Reads one newline-terminated request without ever buffering more than
+/// `limit` bytes for it. Once a line exceeds the limit, the rest of that line
+/// is discarded in `fill_buf`-sized chunks until the newline so a runaway
+/// client cannot force an unbounded allocation before the size check.
+fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<RequestLine> {
+    let mut line: Vec<u8> = Vec::new();
+    let mut oversized = false;
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(buffer) => buffer,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if available.is_empty() {
+            if oversized {
+                return Ok(RequestLine::TooLarge);
+            }
+            if line.is_empty() {
+                return Ok(RequestLine::Eof);
+            }
+            return Ok(RequestLine::Line(line));
+        }
+        if let Some(position) = available.iter().position(|byte| *byte == b'\n') {
+            if !oversized {
+                if line.len() + position > limit {
+                    oversized = true;
+                    line = Vec::new();
+                } else {
+                    line.extend_from_slice(&available[..position]);
+                }
+            }
+            reader.consume(position + 1);
+            if oversized {
+                return Ok(RequestLine::TooLarge);
+            }
+            // Match `BufRead::lines`: strip the carriage return of a CRLF line.
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return Ok(RequestLine::Line(line));
+        }
+        if !oversized {
+            if line.len() + available.len() > limit {
+                oversized = true;
+                line = Vec::new();
+            } else {
+                line.extend_from_slice(available);
+            }
+        }
+        let consumed = available.len();
+        reader.consume(consumed);
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     transcribe_cpp::init_logging();
     transcribe_cpp::init_backends_default()?;
@@ -1448,28 +1508,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let stdin = io::stdin();
+    let mut input = stdin.lock();
     let stdout = Arc::new(Mutex::new(io::stdout()));
     let mut current: Option<LoadedModel> = None;
     let mut streams: HashMap<String, ActiveStream> = HashMap::new();
     let mut vad: Option<VadSession> = None;
     let mut diarizer: Option<LoadedDiarizer> = None;
-    for line in stdin.lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
+    loop {
+        let line = match read_bounded_line(&mut input, MAX_REQUEST_LINE_BYTES)? {
+            RequestLine::Eof => break,
+            RequestLine::TooLarge => {
+                write_event(
+                    &stdout,
+                    &error_value(
+                        None,
+                        "request_too_large",
+                        format!(
+                            "Request exceeds the {MAX_REQUEST_LINE_BYTES}-byte protocol limit."
+                        ),
+                    ),
+                )?;
+                continue;
+            }
+            RequestLine::Line(line) => line,
+        };
+        if line.iter().all(|byte| byte.is_ascii_whitespace()) {
             continue;
         }
-        if line.len() > MAX_REQUEST_LINE_BYTES {
-            write_event(
-                &stdout,
-                &error_value(
-                    None,
-                    "request_too_large",
-                    format!("Request exceeds the {MAX_REQUEST_LINE_BYTES}-byte protocol limit."),
-                ),
-            )?;
-            continue;
-        }
-        let request: Value = match serde_json::from_str(&line) {
+        let request: Value = match serde_json::from_slice(&line) {
             Ok(request) => request,
             Err(error) => {
                 write_event(
@@ -1504,8 +1570,9 @@ mod tests {
     use super::{
         audio_to_16khz, backend_for_preference, diarize_preset, ensure_base64_audio_size,
         handle_request, is_cpu_backend, is_tuning_rejection, pcm16_base64_to_16khz,
-        request_sample_rate, request_stream_tuning, request_vocabulary, should_fallback_to_cpu,
-        speaker_segments_json, stream_ready_info, transcript_segments_json, StreamTuning,
+        read_bounded_line, request_sample_rate, request_stream_tuning, request_vocabulary,
+        should_fallback_to_cpu, speaker_segments_json, stream_ready_info, transcript_segments_json,
+        RequestLine, StreamTuning,
     };
     use base64::Engine;
     use hound::{SampleFormat, WavSpec, WavWriter};
@@ -1540,6 +1607,46 @@ mod tests {
             writer.finalize().unwrap();
         }
         bytes
+    }
+
+    fn read_lines_for_test(input: &[u8], limit: usize) -> Vec<Result<Vec<u8>, ()>> {
+        let mut reader = io::Cursor::new(input.to_vec());
+        let mut lines = Vec::new();
+        loop {
+            match read_bounded_line(&mut reader, limit).expect("bounded line read") {
+                RequestLine::Eof => return lines,
+                RequestLine::TooLarge => lines.push(Err(())),
+                RequestLine::Line(line) => lines.push(Ok(line)),
+            }
+        }
+    }
+
+    #[test]
+    fn bounded_request_reader_accepts_exact_limit_and_rejects_oversized_lines() {
+        let lines = read_lines_for_test(b"12345678\n123456789\nok\r\n\n", 8);
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0], Ok(b"12345678".to_vec()));
+        assert_eq!(lines[1], Err(()));
+        assert_eq!(lines[2], Ok(b"ok".to_vec()));
+        assert_eq!(lines[3], Ok(Vec::new()));
+    }
+
+    #[test]
+    fn bounded_request_reader_drains_an_oversized_line_and_reads_the_next() {
+        let mut input = vec![b'x'; 64];
+        input.extend_from_slice(b"tail\n{\"id\":2}\n");
+        let lines = read_lines_for_test(&input, 8);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], Err(()));
+        assert_eq!(lines[1], Ok(br#"{"id":2}"#.to_vec()));
+    }
+
+    #[test]
+    fn bounded_request_reader_rejects_an_oversized_line_at_eof() {
+        let lines = read_lines_for_test(&[b'x'; 20], 8);
+        assert_eq!(lines, vec![Err::<Vec<u8>, ()>(())]);
+        let lines = read_lines_for_test(b"", 8);
+        assert!(lines.is_empty());
     }
 
     #[test]
