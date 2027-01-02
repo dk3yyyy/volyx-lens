@@ -27,6 +27,14 @@
     return { video, audio: true };
   }
 
+  // Windows is the only platform whose loopback capture starts in the
+  // renderer. A click already made that getDisplayMedia call with fresh user
+  // activation; capture:state must only start it for shortcut-initiated
+  // sessions, never retry a failed click attempt without a gesture.
+  function shouldStartSystemAudioOnActive({ platform, attempted } = {}) {
+    return platform === WINDOWS_PLATFORM && attempted !== true;
+  }
+
   function channelCountOf(input) {
     if (!input) return null;
     let settings = input;
@@ -78,6 +86,7 @@
   return {
     WINDOWS_PLATFORM,
     displayMediaConstraints,
+    shouldStartSystemAudioOnActive,
     channelCountOf,
     hasNoInputChannels,
     isSelectableInput,

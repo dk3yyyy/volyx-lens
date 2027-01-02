@@ -228,6 +228,16 @@ test('Windows loopback requests restrictOwnAudio; other platforms keep plain aud
   assert.ok(html.indexOf('<script src="capture-guards.js"></script>') < html.indexOf('<script src="renderer.js"></script>'), 'guards load before renderer.js');
 });
 
+test('a click-started Windows session does not retry loopback capture from capture:state', () => {
+  assert.equal(captureGuards.shouldStartSystemAudioOnActive({ platform: 'win32', attempted: false }), true, 'a shortcut-initiated session still starts loopback');
+  assert.equal(captureGuards.shouldStartSystemAudioOnActive({ platform: 'win32', attempted: true }), false, 'the click attempt is not repeated without user activation');
+  assert.equal(captureGuards.shouldStartSystemAudioOnActive({ platform: 'darwin', attempted: false }), false, 'macOS uses the main-process source');
+  assert.match(renderer, /systemAudioAttempted = true;\s*startSystemAudio\(\);/);
+  assert.match(renderer, /captureGuards\.shouldStartSystemAudioOnActive\(\{\s*platform: volyxLens\.platform,\s*attempted: systemAudioAttempted,/);
+  assert.match(renderer, /captureEpoch \+= 1;\s*systemAudioAttempted = false;/);
+  assert.match(renderer, /if \(turningOn\) systemAudioAttempted = false;/);
+});
+
 test('a zero-channel input device is rejected in favour of the default microphone', () => {
   assert.equal(captureGuards.hasNoInputChannels({ channelCount: 0 }), true);
   assert.equal(captureGuards.hasNoInputChannels({ getSettings: () => ({ channelCount: 0 }) }), true);
