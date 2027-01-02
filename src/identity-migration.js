@@ -35,6 +35,39 @@ function isCanonicalDirectory(directory) {
   }
 }
 
+// The userData directory itself may legitimately be reached through a symlink
+// (a symlinked $HOME, /var -> /private/var on macOS, Windows path casing). The
+// roots are therefore resolved once to their canonical paths before any
+// comparison or copy. Only the individual files must not be links: the copy
+// below still opens them with O_NOFOLLOW/O_EXCL and re-checks the roots.
+//
+// The current profile directory may not exist yet, so a missing tail is
+// appended to the canonical path of its nearest existing ancestor.
+function canonicalDirectory(target, { mustExist = false } = {}) {
+  const resolved = path.resolve(String(target));
+  const missing = [];
+  let candidate = resolved;
+  for (;;) {
+    try {
+      const stat = fs.statSync(candidate);
+      if (!stat.isDirectory()) return { path: null, reason: 'not_directory' };
+      const canonical = fs.realpathSync.native(candidate);
+      if (!isCanonicalDirectory(canonical)) return { path: null, reason: 'unreadable' };
+      if (missing.length) {
+        if (mustExist) return { path: null, reason: 'missing' };
+        return { path: path.join(canonical, ...missing), reason: null };
+      }
+      return { path: canonical, reason: null };
+    } catch (error) {
+      if (!error || (error.code !== 'ENOENT' && error.code !== 'ENOTDIR')) return { path: null, reason: 'unreadable' };
+      const parent = path.dirname(candidate);
+      if (parent === candidate) return { path: null, reason: 'missing' };
+      missing.unshift(path.basename(candidate));
+      candidate = parent;
+    }
+  }
+}
+
 function copyRegularFileNoFollow(source, destination, maxBytes) {
   let sourceFd = null;
   let destinationFd = null;
@@ -76,28 +109,87 @@ function copyRegularFileNoFollow(source, destination, maxBytes) {
 }
 
 function migrateLegacyUserData({ legacyUserData, currentUserData, maxBytes = DEFAULT_MAX_BYTES } = {}) {
-  if (!legacyUserData || !currentUserData) return { migrated: [] };
-  const legacy = path.resolve(String(legacyUserData));
-  const current = path.resolve(String(currentUserData));
+  if (!legacyUserData || !currentUserData) return { migrated: [], skipped: [], reason: 'missing_path' };
   const limit = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : DEFAULT_MAX_BYTES;
-  if (legacy === current || !isCanonicalDirectory(legacy) || hasSymlinkComponent(current)) return { migrated: [] };
+
+  const legacy = canonicalDirectory(legacyUserData, { mustExist: true });
+  if (!legacy.path) return { migrated: [], skipped: [], reason: `legacy_${legacy.reason}` };
+  const current = canonicalDirectory(currentUserData);
+  if (!current.path) return { migrated: [], skipped: [], reason: `current_${current.reason}` };
+  if (legacy.path === current.path) return { migrated: [], skipped: [], reason: 'same_directory' };
 
   const migrated = [];
+  const skipped = [];
+  let currentReady = false;
+  const rootsUnchanged = () => isCanonicalDirectory(legacy.path) && isCanonicalDirectory(current.path);
+
   for (const entry of FILES) {
-    const source = path.join(legacy, entry.source);
-    const destination = path.join(current, entry.destination);
-    if (fs.existsSync(destination) || hasSymlinkComponent(source)) continue;
-    try { fs.mkdirSync(current, { recursive: true, mode: 0o700 }); }
-    catch { continue; }
-    if (!isCanonicalDirectory(legacy) || !isCanonicalDirectory(current)) continue;
-    if (!copyRegularFileNoFollow(source, destination, limit)) continue;
-    if (!isCanonicalDirectory(legacy) || !isCanonicalDirectory(current)) {
+    const source = path.join(legacy.path, entry.source);
+    const destination = path.join(current.path, entry.destination);
+
+    // An existing destination (including a link) is never overwritten.
+    let destinationExists = false;
+    try {
+      fs.lstatSync(destination);
+      destinationExists = true;
+    } catch (error) {
+      if (!error || error.code !== 'ENOENT') {
+        skipped.push({ file: entry.destination, reason: 'destination_unreadable' });
+        continue;
+      }
+    }
+    if (destinationExists) {
+      skipped.push({ file: entry.destination, reason: 'destination_exists' });
+      continue;
+    }
+
+    // Validate the individual file without following a link. The actual copy
+    // repeats the check with O_NOFOLLOW to close the replacement race.
+    let sourceStat;
+    try {
+      sourceStat = fs.lstatSync(source);
+    } catch (error) {
+      skipped.push({ file: entry.source, reason: error && error.code === 'ENOENT' ? 'source_missing' : 'source_unreadable' });
+      continue;
+    }
+    if (sourceStat.isSymbolicLink()) {
+      skipped.push({ file: entry.source, reason: 'source_symlink' });
+      continue;
+    }
+    if (!sourceStat.isFile()) {
+      skipped.push({ file: entry.source, reason: 'source_not_file' });
+      continue;
+    }
+    if (sourceStat.size > limit) {
+      skipped.push({ file: entry.source, reason: 'source_too_large' });
+      continue;
+    }
+
+    if (!currentReady) {
+      try {
+        fs.mkdirSync(current.path, { recursive: true, mode: 0o700 });
+        currentReady = true;
+      } catch {
+        skipped.push({ file: entry.destination, reason: 'current_unwritable' });
+        continue;
+      }
+    }
+    if (!rootsUnchanged()) {
+      skipped.push({ file: entry.destination, reason: 'root_changed' });
+      continue;
+    }
+    if (!copyRegularFileNoFollow(source, destination, limit)) {
+      skipped.push({ file: entry.source, reason: 'copy_failed' });
+      continue;
+    }
+    if (!rootsUnchanged()) {
       try { fs.unlinkSync(destination); } catch {}
+      skipped.push({ file: entry.destination, reason: 'root_changed' });
       continue;
     }
     migrated.push(entry.destination);
   }
-  return { migrated };
+  return { migrated, skipped, reason: null };
 }
 
 module.exports = { migrateLegacyUserData, DEFAULT_MAX_BYTES, hasSymlinkComponent };

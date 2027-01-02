@@ -83,11 +83,16 @@ test('legacy migration rejects symlinks and oversized files', () => {
   fs.writeFileSync(path.join(legacyUserData, 'personal-context.json'), 'x'.repeat(1025));
   const result = migrateLegacyUserData({ legacyUserData, currentUserData, maxBytes: 1024 });
   assert.deepEqual(result.migrated, []);
+  assert.equal(result.reason, null);
+  assert.deepEqual(
+    Object.fromEntries(result.skipped.map((entry) => [entry.file, entry.reason])),
+    { 'volyx-lens-data.json': 'source_symlink', 'personal-context.json': 'source_too_large' },
+  );
   assert.equal(fs.existsSync(path.join(currentUserData, 'volyx-lens-data.json')), false);
   assert.equal(fs.existsSync(path.join(currentUserData, 'personal-context.json')), false);
 });
 
-test('legacy migration rejects symlinked source and destination directories', () => {
+test('legacy migration follows symlinked userData directories without following files', () => {
   const root = temporaryRoot();
   const realLegacy = path.join(root, 'real-volyx-lens');
   const linkedLegacy = path.join(root, 'volyx-lens');
@@ -95,8 +100,10 @@ test('legacy migration rejects symlinked source and destination directories', ()
   fs.mkdirSync(realLegacy, { recursive: true });
   fs.writeFileSync(path.join(realLegacy, 'volyx-lens-data.json'), '{"provider":"azure"}');
   fs.symlinkSync(realLegacy, linkedLegacy, 'dir');
-  assert.deepEqual(migrateLegacyUserData({ legacyUserData: linkedLegacy, currentUserData }).migrated, []);
-  assert.equal(fs.existsSync(path.join(currentUserData, 'volyx-lens-data.json')), false);
+  const throughLegacyLink = migrateLegacyUserData({ legacyUserData: linkedLegacy, currentUserData });
+  assert.deepEqual(throughLegacyLink.migrated, ['volyx-lens-data.json']);
+  assert.equal(throughLegacyLink.reason, null);
+  assert.equal(fs.readFileSync(path.join(currentUserData, 'volyx-lens-data.json'), 'utf8'), '{"provider":"azure"}');
 
   const ordinaryLegacy = path.join(root, 'ordinary-volyx-lens');
   const redirectedDestination = path.join(root, 'redirected-destination');
@@ -105,6 +112,77 @@ test('legacy migration rejects symlinked source and destination directories', ()
   fs.mkdirSync(redirectedDestination, { recursive: true });
   fs.writeFileSync(path.join(ordinaryLegacy, 'volyx-lens-data.json'), '{"provider":"azure"}');
   fs.symlinkSync(redirectedDestination, linkedDestination, 'dir');
-  assert.deepEqual(migrateLegacyUserData({ legacyUserData: ordinaryLegacy, currentUserData: linkedDestination }).migrated, []);
-  assert.equal(fs.existsSync(path.join(redirectedDestination, 'volyx-lens-data.json')), false);
+  const throughDestinationLink = migrateLegacyUserData({ legacyUserData: ordinaryLegacy, currentUserData: linkedDestination });
+  assert.deepEqual(throughDestinationLink.migrated, ['volyx-lens-data.json']);
+  assert.equal(throughDestinationLink.reason, null);
+  assert.equal(fs.readFileSync(path.join(redirectedDestination, 'volyx-lens-data.json'), 'utf8'), '{"provider":"azure"}');
+});
+
+test('a symlinked legacy file is still skipped inside a symlinked legacy directory', () => {
+  const root = temporaryRoot();
+  const realLegacy = path.join(root, 'real-volyx-lens');
+  const linkedLegacy = path.join(root, 'volyx-lens');
+  const currentUserData = path.join(root, 'Volyx Lens');
+  fs.mkdirSync(realLegacy, { recursive: true });
+  const target = path.join(root, 'target.json');
+  fs.writeFileSync(target, '{"provider":"openai"}');
+  fs.symlinkSync(target, path.join(realLegacy, 'volyx-lens-data.json'));
+  fs.writeFileSync(path.join(realLegacy, 'personal-context.json'), '{"mode":"safeStorage"}');
+  fs.symlinkSync(realLegacy, linkedLegacy, 'dir');
+
+  const result = migrateLegacyUserData({ legacyUserData: linkedLegacy, currentUserData });
+  assert.deepEqual(result.migrated, ['personal-context.json']);
+  assert.equal(result.skipped.find((entry) => entry.file === 'volyx-lens-data.json').reason, 'source_symlink');
+  assert.equal(fs.existsSync(path.join(currentUserData, 'volyx-lens-data.json')), false);
+  assert.equal(fs.readFileSync(path.join(currentUserData, 'personal-context.json'), 'utf8'), '{"mode":"safeStorage"}');
+});
+
+test('legacy migration never overwrites an existing destination link', () => {
+  const root = temporaryRoot();
+  const legacyUserData = path.join(root, 'volyx-lens');
+  const currentUserData = path.join(root, 'Volyx Lens');
+  fs.mkdirSync(legacyUserData, { recursive: true });
+  fs.mkdirSync(currentUserData, { recursive: true });
+  fs.writeFileSync(path.join(legacyUserData, 'volyx-lens-data.json'), '{"provider":"azure"}');
+  const outside = path.join(root, 'outside.json');
+  fs.writeFileSync(outside, '{"provider":"keep"}');
+  fs.symlinkSync(outside, path.join(currentUserData, 'volyx-lens-data.json'));
+
+  const result = migrateLegacyUserData({ legacyUserData, currentUserData });
+  assert.deepEqual(result.migrated, []);
+  assert.equal(result.skipped.find((entry) => entry.file === 'volyx-lens-data.json').reason, 'destination_exists');
+  assert.equal(fs.readFileSync(outside, 'utf8'), '{"provider":"keep"}');
+});
+
+test('legacy migration canonicalizes path spelling and reports same-directory skips', () => {
+  const root = temporaryRoot();
+  const legacyUserData = path.join(root, 'volyx-lens');
+  const currentUserData = path.join(root, 'Volyx Lens');
+  fs.mkdirSync(legacyUserData, { recursive: true });
+  fs.writeFileSync(path.join(legacyUserData, 'volyx-lens-data.json'), '{"provider":"azure"}');
+  const nonCanonical = `${legacyUserData}${path.sep}..${path.sep}volyx-lens`;
+
+  const first = migrateLegacyUserData({ legacyUserData: nonCanonical, currentUserData });
+  assert.deepEqual(first.migrated, ['volyx-lens-data.json']);
+  assert.equal(first.reason, null);
+
+  const same = migrateLegacyUserData({ legacyUserData: nonCanonical, currentUserData: legacyUserData });
+  assert.deepEqual(same.migrated, []);
+  assert.equal(same.reason, 'same_directory');
+});
+
+test('legacy migration reports why it cannot run', () => {
+  const root = temporaryRoot();
+  const currentUserData = path.join(root, 'Volyx Lens');
+  const missing = migrateLegacyUserData({ legacyUserData: path.join(root, 'missing-legacy'), currentUserData });
+  assert.deepEqual(missing.migrated, []);
+  assert.equal(missing.reason, 'legacy_missing');
+
+  const legacyUserData = path.join(root, 'volyx-lens');
+  fs.mkdirSync(legacyUserData, { recursive: true });
+  fs.writeFileSync(path.join(root, 'not-a-dir'), 'x');
+  const notDirectory = migrateLegacyUserData({ legacyUserData, currentUserData: path.join(root, 'not-a-dir', 'child') });
+  assert.deepEqual(notDirectory.migrated, []);
+  assert.equal(notDirectory.reason, 'current_not_directory');
+  assert.equal(migrateLegacyUserData({ legacyUserData: '', currentUserData }).reason, 'missing_path');
 });
