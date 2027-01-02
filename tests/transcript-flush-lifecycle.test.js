@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { isSttCancellation } = require('../src/stt');
 
 const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
 
@@ -75,6 +76,7 @@ function createFlushHarness(overrides = {}) {
       return { available: true, transcribe: () => transcription.promise };
     },
     recordTranscript: ({ text }) => recorded.push(text),
+    isSttCancellation,
     handleSttError() {},
     send(channel, payload) { events.push({ channel, payload }); },
     updateTranscriptionDiagnostics() {},

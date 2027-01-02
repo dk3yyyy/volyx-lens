@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { isSttCancellation } = require('../src/stt');
 
 const root = path.join(__dirname, '..');
 const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
@@ -15,7 +16,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-function createFlushHarness({ vad = null, detectSpeech = null } = {}) {
+function createFlushHarness({ vad = null, detectSpeech = null, ...overrides } = {}) {
   const requests = [];
   const recorded = [];
   const sent = [];
@@ -64,7 +65,9 @@ function createFlushHarness({ vad = null, detectSpeech = null } = {}) {
     }),
     send: (channel, payload) => sent.push({ channel, payload }),
     recordTranscript: (event, generation, epoch) => recorded.push({ event, generation, epoch }),
+    isSttCancellation,
     handleSttError() {},
+    ...overrides,
   };
   const start = main.indexOf('async function flushChannel(');
   const end = main.indexOf('async function drainBatchBuffers()', start);
@@ -153,6 +156,24 @@ test('the neural VAD gate drops detector-silent audio without calling the STT pr
   assert.equal(requests.length, 0, 'silent audio never reaches the batch provider');
   assert.deepEqual([...context.retryQueues.you], [], 'silent audio is dropped, not retried');
   assert.equal(context.state.transcribing.you, false);
+});
+
+test('a cancelled local STT attempt is terminal and keeps the audio for retry', async () => {
+  let handled = 0;
+  const { context, recorded, flushChannel } = createFlushHarness({
+    createSTT: () => ({
+      available: true,
+      transcribe: async () => ({ text: '', error: { code: 'speech_worker_stopped', message: 'stopped', provider: 'local-gguf' } }),
+    }),
+    handleSttError: () => { handled += 1; },
+  });
+  context.buffers.you.push(Buffer.from('cancelled audio'));
+
+  await flushChannel('you');
+
+  assert.equal(handled, 0, 'a cancellation is not reported as an STT failure');
+  assert.deepEqual(recorded, []);
+  assert.deepEqual([...context.retryQueues.you], [Buffer.from('cancelled audio')], 'audio stays queued for the next attempt');
 });
 
 test('VAD segments map to bounded per-range batches and per-segment transcript turns', async () => {

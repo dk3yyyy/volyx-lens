@@ -33,6 +33,26 @@ let startingModelId = null; // model that the in-flight startup was requested fo
 let startingInstance = null; // instance whose start() is still in flight
 let generation = 0; // bumped on reset to invalidate in-flight startups
 
+// Cancellation is terminal for the fallback chain: an interrupted local attempt
+// must never be retried against a cloud provider, which would upload audio the
+// user already stopped. These codes are emitted only by an explicit cancel or
+// reset (offline-stt cancelOfflineTranscriptions, speech-worker stop).
+const STT_CANCELLATION_CODES = new Set([
+  'offline_cancelled',
+  'speech_worker_stopped',
+  'whisper_session_stopped',
+]);
+
+function isSttCancellation(error) {
+  return Boolean(error) && STT_CANCELLATION_CODES.has(error.code);
+}
+
+function cancelledLocalError(message = 'Local transcription was cancelled.') {
+  const error = new Error(message);
+  error.code = 'offline_cancelled';
+  return error;
+}
+
 // Sidecar mode is strictly opt-in via VOLYX_LENS_WHISPER_SIDECAR env var
 function shouldUseSidecar(env) {
   return !!env.VOLYX_LENS_WHISPER_SIDECAR;
@@ -118,7 +138,7 @@ async function startSidecar(modelId, language, factory) {
             startingInstance = null;
             if (typeof instance.stop === 'function') instance.stop().catch(() => {});
           }
-          throw new Error('sidecar reset during startup');
+          throw cancelledLocalError('sidecar reset during startup');
         }
         sidecar = instance;
         sidecarModelId = requestedModelId;
@@ -136,7 +156,9 @@ async function startSidecar(modelId, language, factory) {
           starting = null;
           startingModelId = null;
         }
-        throw error;
+        // A reset (New Session, quit, model replacement) aborts the startup
+        // with a transport error; it is a cancellation, not a provider failure.
+        throw requestedGeneration !== generation ? cancelledLocalError('sidecar reset during startup') : error;
       });
       starting = startup;
       startingModelId = modelId;
@@ -158,10 +180,20 @@ async function transcribeViaSidecar(wav, env, vocab = '', language = '', sidecar
   const modelId = env.VOLYX_LENS_WHISPER_MODEL || 'base.en';
   const factory = sidecarFactory || ((id, lang) => new WhisperSidecar({ modelId: id, language: lang }));
   const instance = await startSidecar(modelId, language, factory);
+  const requestGeneration = generation;
   // Queue the WAV for in-memory transcription (no temp files on disk).
   // The language is pinned per job so a later settings change cannot
   // re-transcribe already-queued audio.
-  const result = await instance.queueYou(wav, language);
+  let result;
+  try {
+    result = await instance.queueYou(wav, language);
+  } catch (error) {
+    // resetSidecar() stops the sidecar and rejects queued/in-flight requests
+    // with sidecar_stopped or an aborted fetch. That is a cancellation: do not
+    // let the chain fall through to another provider.
+    if (requestGeneration !== generation) throw cancelledLocalError();
+    throw error;
+  }
   return (result.text || '').trim();
 }
 
@@ -170,10 +202,19 @@ async function transcribeViaLocalWhisper(wav, env, language, whisperModel, sidec
   const modelId = whisperModel || 'base.en';
   const factory = sidecarFactory || ((id, lang) => new WhisperSidecar({ modelId: id, language: lang }));
   const instance = await startSidecar(modelId, language, factory);
+  const requestGeneration = generation;
   // Queue the WAV for in-memory transcription (no temp files on disk).
   // The language is pinned per job so a later settings change cannot
   // re-transcribe already-queued audio.
-  const result = await instance.queueYou(wav, language);
+  let result;
+  try {
+    result = await instance.queueYou(wav, language);
+  } catch (error) {
+    // A reset stopped this sidecar while the utterance was queued; treat the
+    // stopped/aborted request as terminal instead of trying the next provider.
+    if (requestGeneration !== generation) throw cancelledLocalError();
+    throw error;
+  }
   return (result.text || '').trim();
 }
 
@@ -317,7 +358,9 @@ function createSTT(settings, {
           return { text, provider: c.p, ...(result && result.modelId ? { modelId: result.modelId } : {}) };
         } catch (e) {
           lastErr = { status: e && e.status, code: e && e.code, message: (e && e.message) || String(e), provider: c.p };
-          if (e && e.code === 'offline_cancelled') return { text: '', error: lastErr };
+          // A cancellation ends the chain here. Falling through would upload
+          // the already-cancelled audio to the next (cloud) provider.
+          if (isSttCancellation(e)) return { text: '', error: lastErr };
         }
       }
       return { text: '', error: lastErr };
@@ -325,4 +368,4 @@ function createSTT(settings, {
   };
 }
 
-module.exports = { createSTT, resetSidecar, resolveTranscriptionMode, clampLocalLanguage };
+module.exports = { createSTT, resetSidecar, resolveTranscriptionMode, clampLocalLanguage, isSttCancellation };
