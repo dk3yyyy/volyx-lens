@@ -2442,7 +2442,14 @@ function startLocalSpeechLeaseRefresh(manager, intervalMs = LOCAL_SPEECH_LEASE_R
 
 async function stopTranscriptionPipeline({ immediate = false } = {}) {
   stopFlushLoop();
-  if (immediate) cancelOfflineTranscriptions();
+  if (immediate) {
+    cancelOfflineTranscriptions();
+    // A sidecar request in flight must observe a cancelled generation too.
+    // Without this, a Whisper failure/timeout after Stop would rethrow into the
+    // STT chain and could still upload the already-stopped audio to a cloud
+    // fallback provider.
+    resetSidecar();
+  }
   const previousMode = transcriptionMode;
   const manager = realtimeManager;
   realtimeManager = null;

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { isSttCancellation } = require('../src/stt');
+const { isSttCancellation, createSTT, resetSidecar } = require('../src/stt');
 
 const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
 
@@ -82,6 +82,7 @@ function createFlushHarness(overrides = {}) {
     updateTranscriptionDiagnostics() {},
     stopFlushLoop() {},
     cancelOfflineTranscriptions() {},
+    resetSidecar() {},
     stopLocalSpeechLeaseRefresh() {},
     ...overrides,
   };
@@ -155,4 +156,52 @@ test('a teardown that started before a newer pipeline run cannot clear its buffe
   assert.equal(context.state.transcribing.them, true, 'the stale teardown does not clear the new busy flag');
   assert.equal(context.transcriptionMode, 'realtime', 'the stale teardown does not report the new run idle');
   assert.equal(events.filter((event) => event.channel === 'transcription:state').length, 0);
+});
+
+test('immediate teardown resets the whisper sidecar so a late failure cannot reach cloud fallback', async () => {
+  resetSidecar();
+  let enteredQueue;
+  const queued = new Promise((resolve) => { enteredQueue = resolve; });
+  let rejectQueue;
+  let stops = 0;
+  const factory = () => {
+    const instance = {
+      running: false,
+      async start() { instance.running = true; },
+      async stop() { stops += 1; instance.running = false; },
+      setLanguage() {},
+      queueYou() {
+        enteredQueue();
+        return new Promise((_resolve, reject) => { rejectQueue = reject; });
+      },
+    };
+    return instance;
+  };
+  let uploads = 0;
+  const { context } = createFlushHarness({ resetSidecar });
+  try {
+    const stt = createSTT({
+      apiKeys: { openai: 'sk-test' },
+      transcription: { offlineEnabled: true, offlineCloudFallback: true, whisperModel: 'base.en', language: 'en' },
+    }, {
+      env: {},
+      sidecarFactory: factory,
+      openAITranscribe: async () => { uploads += 1; return 'cloud'; },
+    });
+    assert.deepEqual(stt.providers, ['local-whisper', 'openai']);
+    const pending = stt.transcribe(Buffer.alloc(4000, 1));
+    await queued;
+
+    await context.stopTranscriptionPipeline({ immediate: true });
+    assert.ok(stops >= 1, 'immediate teardown stops the sidecar');
+
+    // The worker times out only after Stop returned. The request started before
+    // the teardown, so this failure must stay a cancellation, not an upload.
+    rejectQueue(new Error('whisper sidecar timeout'));
+    const result = await pending;
+    assert.equal(uploads, 0, 'a late sidecar failure after Stop must not upload audio');
+    assert.equal(result.error && result.error.code, 'offline_cancelled');
+  } finally {
+    resetSidecar();
+  }
 });
