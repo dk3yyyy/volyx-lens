@@ -203,7 +203,9 @@ function createTaskContext({
     }
 
     captures.splice(0, captures.length, ...survivors, candidate);
-    recomputeOverlaps(evictedCaptures.length ? 1 : captures.length - 1);
+    // Any eviction can remove the previous capture for the new index 0; reset
+    // and recompute from the start so no overlap link points at a removed id.
+    recomputeOverlaps(evictedCaptures.length ? 0 : captures.length - 1);
     nextId += 1;
     nextSequence += 1;
     revision += 1;
@@ -319,7 +321,7 @@ function createTaskContext({
     }
     ocrEvictedCount += ocrEvicted;
     const changedIndex = captures.indexOf(capture);
-    recomputeOverlaps(ocrEvicted ? 1 : Math.max(1, changedIndex));
+    recomputeOverlaps(ocrEvicted ? 0 : Math.max(1, changedIndex));
     revision += 1;
     return summary({ ocrUpdated: true, ocrEvicted, updatedCapture: metadata(capture) });
   }
