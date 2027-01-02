@@ -303,12 +303,16 @@ test('pins override relevance and removing an overlap source safely removes the 
 });
 
 test('evicting the first capture clears a stale overlap link on the new first capture', () => {
+  const scored = [];
   const context = createTaskContext({
     maxCaptures: 2,
     maxTotalBytes: 10000,
     maxCaptureBytes: 1000,
     detectOverlap: detectTextOverlap,
-    scoreRelevance: scoreTextRelevance,
+    scoreRelevance: (query, uniqueText, fullText) => {
+      scored.push({ query, uniqueText, fullText });
+      return scoreTextRelevance(query, uniqueText, fullText);
+    },
   });
   const first = context.add(image('code-lines-1-60')).addedCapture;
   const second = context.add(image('code-lines-40-100')).addedCapture;
@@ -324,6 +328,14 @@ test('evicting the first capture clears a stale overlap link on the new first ca
   assert.equal(captures[0].overlapPreviousSequence, null);
   assert.equal(captures[0].overlapLines, 0);
   assert.deepEqual(captures.map((capture) => capture.id), [second.id, added.addedCapture.id]);
+
+  // Once the third capture has text too, scoring must use the surviving first
+  // capture's full text: lines 40–60 were only hidden by the evicted overlap.
+  context.setOcrResult(added.addedCapture.id, { status: 'ready', text: codePage(80, 120) });
+  assert.deepEqual(context.selectImages(1, { query: 'value50 line 50' }).images, [image('code-lines-40-100')]);
+  const survivorScore = scored.find((entry) => entry.fullText === codePage(40, 100));
+  assert.ok(survivorScore, 'the surviving capture was scored');
+  assert.equal(survivorScore.uniqueText, codePage(40, 100), 'its full text is restored after the overlapping predecessor was evicted');
 });
 
 test('relevance safely falls back to all in-budget screens while any OCR result is unavailable', () => {
