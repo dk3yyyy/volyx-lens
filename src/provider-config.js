@@ -373,20 +373,26 @@ function resolveProvider(settings) {
       configurationError = error.message;
     }
   } else if (tierEndpoint) {
-    try {
-      const url = new URL(tierEndpoint);
-      const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-      const loopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
-      const secure = url.protocol === 'https:';
-      // Keyed providers must never send their API key over plaintext HTTP.
-      // Keyless local endpoints (Ollama) may use HTTP only on loopback.
-      const insecureLoopback = !requiresKey && url.protocol === 'http:' && loopback;
-      if (!secure && !insecureLoopback) throw new Error('protocol');
-      baseURL = tierEndpoint.replace(/\/+$/, '');
-    } catch {
+    let url = null;
+    try { url = new URL(tierEndpoint); } catch { url = null; }
+    const host = url ? url.hostname.replace(/^\[|\]$/g, '').toLowerCase() : '';
+    const loopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    const secure = Boolean(url) && url.protocol === 'https:';
+    // Keyed providers must never send their API key over plaintext HTTP.
+    // Keyless local endpoints (Ollama) may use HTTP only on loopback.
+    const insecureLoopback = Boolean(url) && !requiresKey && url.protocol === 'http:' && loopback;
+    if (!url || (!secure && !insecureLoopback)) {
       configurationError = requiresKey
         ? `${definition.label} ${tier} endpoint must be a valid HTTPS URL.`
         : `${definition.label} ${tier} endpoint must be a valid HTTPS URL or an HTTP URL on localhost.`;
+    } else if (url.hash || tierEndpoint.includes('#') || url.username || url.password) {
+      // The SDK appends the request path after the base URL, so a fragment
+      // silently drops /chat/completions and requests the wrong path. Embedded
+      // credentials also travel in the URL; reject both instead of accepting a
+      // configuration that cannot work.
+      configurationError = `${definition.label} ${tier} endpoint must not include a URL fragment, username, or password.`;
+    } else {
+      baseURL = tierEndpoint.replace(/\/+$/, '');
     }
   } else {
     baseURL = (definition.baseURLByTier && definition.baseURLByTier[tier]) || definition.baseURL || null;
