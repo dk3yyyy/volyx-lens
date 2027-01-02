@@ -8,7 +8,10 @@ function makeThumbnail({ width = 1920, height = 1080, empty = false, label = 'im
   const make = (w, h) => ({
     isEmpty: () => false,
     getSize: () => ({ width: w, height: h }),
-    resize: (opts) => make(Math.floor(opts.width), Math.round(h * opts.width / w)),
+    resize: (opts) => make(
+      opts.width != null ? Math.floor(opts.width) : Math.round(w * opts.height / h),
+      opts.height != null ? Math.floor(opts.height) : Math.round(h * opts.width / w),
+    ),
     toJPEG: (quality) => Buffer.from(`${label}:jpeg:${quality}`),
     toDataURL: () => `data:image/png;base64,${label}:${w}x${h}`,
   });
@@ -37,8 +40,10 @@ function loadScreen({ displays = [], sources = [], cursorDisplay = null, thumbna
   };
   delete require.cache[screenPath];
   try {
+    const screenModule = require(screenPath);
     return {
-      captureScreenshot: require(screenPath).captureScreenshot,
+      captureScreenshot: screenModule.captureScreenshot,
+      encodeCapture: screenModule.encodeCapture,
       lastThumbnailSize: () => lastThumbnailSize,
     };
   } finally {
@@ -170,4 +175,53 @@ test('request captures ask for a long-edge bounded thumbnail on any orientation'
   });
   await tall.captureScreenshot({ maxLongEdge: 1568, format: 'jpeg', quality: 70 });
   assert.deepEqual(tall.lastThumbnailSize(), { width: 882, height: 1568 });
+});
+
+test('both caps share one scale for landscape request and encode instead of shrinking twice', async () => {
+  const landscape = display(1, { width: 1920, height: 1080, scaleFactor: 2 }); // native 3840x2160
+  const loaded = loadScreen({
+    displays: [landscape],
+    sources: [source(1, makeThumbnail({ width: 1280, height: 720, label: 'dual' }))],
+    cursorDisplay: landscape,
+  });
+
+  // min(1, 1280/3840, 1568/3840) = 1/3 -> 1280x720 (the old code asked for 522x293).
+  const result = await loaded.captureScreenshot({ maxWidth: 1280, maxLongEdge: 1568 });
+  assert.deepEqual(loaded.lastThumbnailSize(), { width: 1280, height: 720 });
+  assert.equal(result, 'data:image/png;base64,dual:1280x720');
+
+  // Encoding a native thumbnail applies the same combined scale.
+  const nativeThumb = makeThumbnail({ width: 3840, height: 2160, label: 'native' });
+  assert.equal(
+    loaded.encodeCapture(nativeThumb, { maxWidth: 1280, maxLongEdge: 1568 }),
+    'data:image/png;base64,native:1280x720',
+  );
+
+  // When the long-edge cap is tighter it wins, without applying maxWidth twice.
+  await loaded.captureScreenshot({ maxWidth: 1600, maxLongEdge: 1568 });
+  assert.deepEqual(loaded.lastThumbnailSize(), { width: 1568, height: 882 });
+  assert.equal(
+    loaded.encodeCapture(nativeThumb, { maxWidth: 1600, maxLongEdge: 1568 }),
+    'data:image/png;base64,native:1568x882',
+  );
+});
+
+test('both caps share one scale for a portrait display', async () => {
+  const portrait = display(2, { width: 1080, height: 1920, scaleFactor: 2 }); // native 2160x3840
+  const loaded = loadScreen({
+    displays: [portrait],
+    sources: [source(2, makeThumbnail({ width: 600, height: 1066, label: 'tall' }))],
+    cursorDisplay: portrait,
+  });
+
+  // min(1, 600/2160, 1600/3840) = 600/2160 -> 600x1066.
+  const result = await loaded.captureScreenshot({ maxWidth: 600, maxLongEdge: 1600 });
+  assert.deepEqual(loaded.lastThumbnailSize(), { width: 600, height: 1066 });
+  assert.equal(result, 'data:image/png;base64,tall:600x1066');
+
+  const nativeThumb = makeThumbnail({ width: 2160, height: 3840, label: 'tallnative' });
+  assert.equal(
+    loaded.encodeCapture(nativeThumb, { maxWidth: 600, maxLongEdge: 1600 }),
+    'data:image/png;base64,tallnative:600x1066',
+  );
 });
