@@ -170,6 +170,16 @@ let deletedRecords = [];
 let deferredRecap = null;
 // When set, history:ask stays pending so the test can leave the pane mid-request.
 let deferredAsk = null;
+// When set, the next history:ask returns this canned result (and token, if
+// any) so the test can exercise answers the default stub never produces.
+let nextAskScenario = null;
+
+function localClock(ts) {
+  if (!Number.isFinite(ts)) return '';
+  const date = new Date(ts);
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
 
 function listedRecords() {
   return records.map((record) => ({
@@ -348,14 +358,15 @@ ipcMain.handle('history:ask', (_event, payload) => {
   if (deferredAsk && deferredAsk.id === payload.id) {
     return new Promise((resolve) => { deferredAsk.resolve = resolve; });
   }
+  if (nextAskScenario) {
+    const scenario = nextAskScenario;
+    nextAskScenario = null;
+    if (scenario.token && win) win.webContents.send('history:ask-token', { id: payload.id, text: scenario.token });
+    return scenario.result;
+  }
   const record = records.find((entry) => entry.id === payload.id);
   const cited = record && record.turns[1] ? record.turns[1] : null;
-  const ts = cited ? cited.ts : null;
-  const date = new Date(ts);
-  const pad = (value) => String(value).padStart(2, '0');
-  const clock = Number.isFinite(ts)
-    ? `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
-    : '00:00:00';
+  const clock = localClock(cited ? cited.ts : null) || '00:00:00';
   if (win) win.webContents.send('history:ask-token', { id: payload.id, text: 'The plan is on track <img src=x onerror=alert(1)> ' });
   return { ok: true, id: payload.id, text: `The plan is on track <img src=x onerror=alert(1)> [${clock} #2 Them].`, coverage: 'excerpts', truncated: true, sourceCount: 1, totalTurns: 3 };
 });
@@ -809,6 +820,86 @@ app.whenReady().then(async () => {
     while (toggle.textContent !== 'Changes' && guard < 6) { toggle.click(); guard += 1; }
   })()`);
   await waitFor(win, "document.querySelector('#meeting-view-toggle').textContent === 'Changes'", 'Changes view restored after the reopened meeting');
+
+  // A bracket in the answer is only a citation when it points at a real turn
+  // with the clock shown. Even if an older main process failed to remove an
+  // invented reference, the renderer must keep it as literal text and tell the
+  // reader it was ignored rather than jumping to an unrelated turn.
+  const citedClock = localClock(records[0].turns[1].ts);
+  const inventedClock = localClock(records[0].turns[1].ts + 3600000);
+  nextAskScenario = {
+    result: {
+      ok: true,
+      id: 'meeting-a',
+      text: `Plan is on track [${citedClock} #2] and [${inventedClock} #2] and [${citedClock} #9].`,
+      coverage: 'excerpts',
+      truncated: true,
+      sourceCount: 1,
+      totalTurns: 3,
+    },
+  };
+  await run(win, `(() => {
+    document.querySelector('#meeting-qa-input').value = 'What is the plan?';
+    document.querySelector('#meeting-qa-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  })()`);
+  await waitForHost(() => calls.ask.length === 3, 'the fabricated-citation question to reach the main process');
+  await waitFor(win, "!document.querySelector('#meeting-qa-input').disabled && document.querySelector('#meeting-qa-output').textContent.includes('Plan is on track')", 'the ungrounded answer to render');
+  const fabricated = await run(win, `(() => {
+    const out = document.querySelector('#meeting-qa-output');
+    return {
+      text: out.textContent,
+      chips: [...out.querySelectorAll('.citation-chip')].map((chip) => chip.textContent),
+      coverage: document.querySelector('#meeting-qa-coverage').textContent,
+    };
+  })()`);
+  assert.deepEqual(fabricated.chips, [citedClock], 'only the citation with a real turn and clock becomes a button');
+  assert.match(fabricated.text, new RegExp(`\\[${inventedClock} #2\\]`), 'the invented clock stays literal text');
+  assert.match(fabricated.text, new RegExp(`\\[${citedClock} #9\\]`), 'the missing turn stays literal text');
+  assert.match(fabricated.coverage, /Ignored 2 citations that did not match this meeting's transcript\./);
+
+  // A meeting with no readable transcript is an error with its own message,
+  // not an empty answer box and not a provider request.
+  nextAskScenario = { result: { ok: false, code: 'no_transcript', message: 'This meeting has no transcript text to answer from.' } };
+  await run(win, `(() => {
+    document.querySelector('#meeting-qa-input').value = 'What happened?';
+    document.querySelector('#meeting-qa-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  })()`);
+  await waitForHost(() => calls.ask.length === 4, 'the empty-record question to reach the main process');
+  await waitFor(win, "document.querySelector('#volyx-lens-status').textContent === 'This meeting has no transcript text to answer from.'", 'the empty-record notice');
+  const emptyRecord = await run(win, `({
+    outputHidden: document.querySelector('#meeting-qa-output').classList.contains('hidden'),
+    coverageHidden: document.querySelector('#meeting-qa-coverage').classList.contains('hidden'),
+    inputDisabled: document.querySelector('#meeting-qa-input').disabled,
+    buttonDisabled: document.querySelector('#meeting-qa-ask').disabled,
+  })`);
+  assert.equal(emptyRecord.outputHidden, true, 'no answer box is left behind');
+  assert.equal(emptyRecord.coverageHidden, true, 'no send disclosure is shown for a failed request');
+  assert.equal(emptyRecord.inputDisabled, false, 'the question field is usable again');
+  assert.equal(emptyRecord.buttonDisabled, false, 'the Ask button is usable again');
+
+  // The settled answer owns the output. An empty grounded answer must clear a
+  // draft that was already streamed instead of leaving the draft on screen.
+  nextAskScenario = {
+    token: 'A partial streamed draft',
+    result: { ok: true, id: 'meeting-a', text: '', coverage: 'excerpts', truncated: true, sourceCount: 1, totalTurns: 3 },
+  };
+  await run(win, `(() => {
+    document.querySelector('#meeting-qa-input').value = 'What is the plan?';
+    document.querySelector('#meeting-qa-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  })()`);
+  await waitForHost(() => calls.ask.length === 5, 'the empty settled answer to reach the renderer');
+  await waitFor(win, "!document.querySelector('#meeting-qa-input').disabled && document.querySelector('#meeting-qa-output').textContent === ''", 'the streamed draft to be cleared by the settled empty answer');
+  await waitFor(win, "document.querySelector('#volyx-lens-status').textContent === 'The provider returned an empty answer.'", 'the empty-answer notice');
+  const emptyAnswer = await run(win, `({
+    text: document.querySelector('#meeting-qa-output').textContent,
+    coverage: document.querySelector('#meeting-qa-coverage').textContent,
+    coverageHidden: document.querySelector('#meeting-qa-coverage').classList.contains('hidden'),
+    inputDisabled: document.querySelector('#meeting-qa-input').disabled,
+  })`);
+  assert.equal(emptyAnswer.text, '', 'no streamed text survives an empty settled answer');
+  assert.equal(emptyAnswer.coverageHidden, false, 'what was sent is still disclosed');
+  assert.match(emptyAnswer.coverage, /Sent 1 of 3 turns/);
+  assert.equal(emptyAnswer.inputDisabled, false);
 
 
   // Naming the other speaker updates the transcript and is persisted.

@@ -1309,6 +1309,31 @@
     return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
   }
 
+  // A reference is only real when it names a turn that exists and whose clock
+  // matches the one shown in the answer. A turn number alone is not enough:
+  // the model can pair a real #N with an invented time, and that must not
+  // silently jump to a turn that says something else. A clock-only reference
+  // is accepted only when exactly one turn has that clock.
+  function resolveMeetingCitation(clock, turnNumber, turns) {
+    const list = Array.isArray(turns) ? turns : [];
+    if (turnNumber !== null && turnNumber !== undefined) {
+      const turn = list[turnNumber - 1];
+      if (!turn) return -1;
+      const actual = localCitationClock(turn.ts);
+      if (clock === '--:--:--') return actual === '' ? turnNumber - 1 : -1;
+      return actual === clock ? turnNumber - 1 : -1;
+    }
+    if (clock === '--:--:--') return -1;
+    let found = -1;
+    let matches = 0;
+    for (let index = 0; index < list.length; index += 1) {
+      if (localCitationClock(list[index].ts) !== clock) continue;
+      matches += 1;
+      if (found < 0) found = index;
+    }
+    return matches === 1 ? found : -1;
+  }
+
   function resetMeetingQa() {
     if (meetingQaBusy) volyxLens.historyAbortAsk().catch(() => {});
     meetingQaRequest += 1;
@@ -1326,22 +1351,32 @@
 
   // Citations in the answer become buttons that scroll to the cited turn.
   // Built with text nodes, never innerHTML: a model answer is plain text and
-  // must not be able to inject markup.
+  // must not be able to inject markup. A reference that does not resolve to a
+  // real turn with that clock stays literal text instead of becoming a button.
   function renderMeetingAnswer(text = meetingQaText) {
     const out = $('#meeting-qa-output');
-    if (!out) return;
+    if (!out) return 0;
     out.replaceChildren();
     const pattern = /\[((?:\d{2}:){2}\d{2}|--:--:--)(?: #(\d+))?(?: (?:You|Them))?\]/g;
+    const turns = readableMeetingTurns();
+    let unsupported = 0;
     let last = 0;
     let match;
     while ((match = pattern.exec(text))) {
       if (match.index > last) out.append(document.createTextNode(text.slice(last, match.index)));
       const clock = match[1];
-      const turnNumber = match[2] ? Number(match[2]) : null;
+      const turnNumber = match[2] !== undefined ? Number(match[2]) : null;
+      const index = resolveMeetingCitation(clock, turnNumber, turns);
+      if (index < 0) {
+        unsupported += 1;
+        out.append(document.createTextNode(match[0]));
+        last = pattern.lastIndex;
+        continue;
+      }
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'citation-chip';
-      chip.textContent = clock === '--:--:--' ? (turnNumber ? `turn ${turnNumber}` : 'turn') : clock;
+      chip.textContent = clock === '--:--:--' ? `turn ${turnNumber}` : clock;
       chip.title = 'Show this part of the transcript';
       chip.addEventListener('click', () => {
         // Changes view lists only changed turns, so its rows do not line up
@@ -1350,10 +1385,9 @@
           meetingViewMode = hasCleanedView() ? 'cleaned' : 'processed';
           renderMeetingTurns();
         }
-        const turns = readableMeetingTurns();
-        let index = turnNumber ? turnNumber - 1 : -1;
-        if (!turns[index]) index = turns.findIndex((turn) => localCitationClock(turn.ts) === clock);
-        const row = index >= 0 ? document.querySelectorAll('#meeting-history-turns .history-turn')[index] : null;
+        const current = readableMeetingTurns();
+        const target = resolveMeetingCitation(clock, turnNumber, current);
+        const row = target >= 0 ? document.querySelectorAll('#meeting-history-turns .history-turn')[target] : null;
         if (!row) { showStatus('That turn is not in the transcript view.'); return; }
         row.scrollIntoView({ block: 'center' });
         row.classList.add('citation-target');
@@ -1363,6 +1397,7 @@
       last = pattern.lastIndex;
     }
     if (last < text.length) out.append(document.createTextNode(text.slice(last)));
+    return unsupported;
   }
 
   async function openMeetingDetail(id) {
@@ -1549,15 +1584,22 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       const result = await volyxLens.historyAsk(requestedId, question);
       if (!stillOpen() || meetingQaRequest !== requestToken) return;
       if (result && result.ok) {
-        meetingQaText = result.text || meetingQaText;
-        renderMeetingAnswer(meetingQaText);
+        // The final text is authoritative, including an empty string: when the
+        // main process removed every unsupported reference, the copy streamed
+        // before the answer settled must not be resurrected.
+        if (typeof result.text === 'string') meetingQaText = result.text;
+        const unsupported = renderMeetingAnswer(meetingQaText);
+        const dropped = Math.max(Number(result.droppedCitations) || 0, unsupported);
         // Disclose what actually left the device: long meetings send only
         // the selected turns, short ones send the whole saved transcript.
         coverage.textContent = result.coverage === 'full'
           ? `Sent the full transcript (${result.totalTurns} ${result.totalTurns === 1 ? 'turn' : 'turns'}) to your provider for this question.`
           : `Sent ${result.sourceCount} of ${result.totalTurns} turns, selected locally for this question, to your provider.`;
+        if (dropped > 0) {
+          coverage.textContent += ` Ignored ${dropped} citation${dropped === 1 ? '' : 's'} that did not match this meeting's transcript.`;
+        }
         coverage.classList.remove('hidden');
-        if (!meetingQaText) showStatus('The provider returned an empty answer.');
+        if (!meetingQaText.trim()) showStatus('The provider returned an empty answer.');
       } else if (result && result.code !== 'canceled') {
         out.classList.add('hidden');
         showStatus(result.message || 'That question could not be answered.');
