@@ -5,6 +5,7 @@
   const { formatLastChecked } = window.volyxLensRelativeTime;
   const captureGuards = window.volyxLensCaptureGuards;
   const transcriptSearch = window.volyxLensTranscriptSearch;
+  const suppressedTranscriptState = window.volyxLensSuppressedTranscript;
   const volyxLens = window.volyxLens; // exposed by preload
   const $ = (s) => document.querySelector(s);
 
@@ -504,7 +505,7 @@
     try {
       const result = await volyxLens.recoveryRestore();
       transcriptTurns = result.turns.map((turn) => normalizeTranscriptTurn(turn)).filter(Boolean);
-      suppressedTranscript = normalizeSuppressedTranscriptEntries(result.suppressedYouSegments);
+      suppressedTranscript = suppressedTranscriptState.normalizeEntries(result.suppressedYouSegments);
       renderTranscriptWorkspace();
       meetingRecoveryDialog.close();
       volyxLens.setModalState(false);
@@ -2243,25 +2244,6 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     };
   }
 
-  function normalizeSuppressedTranscript(event, index = 0) {
-    const text = String((event && event.text) || '').trim();
-    if (!text) return null;
-    const id = typeof event.id === 'string' && event.id ? event.id : null;
-    return {
-      id,
-      restoreIndex: id ? null : index,
-      duplicateOf: Number.isFinite(event.duplicateOf) ? event.duplicateOf : null,
-      reason: String((event && event.reason) || '').slice(0, 40),
-      text,
-      ts: Number.isFinite(event.ts) ? event.ts : Date.now(),
-    };
-  }
-
-  function normalizeSuppressedTranscriptEntries(entries) {
-    if (!Array.isArray(entries)) return [];
-    return entries.map((entry, index) => normalizeSuppressedTranscript(entry, index)).filter(Boolean).slice(-200);
-  }
-
   function appendTranscriptDisplayText(current, next) {
     const left = String(current || '').trim();
     const right = String(next || '').trim();
@@ -2385,10 +2367,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
     // continuous across the hole (VR-13). Suppressed lines normally attach to
     // their matching Them turn; if that turn is gone, retain a standalone marker
     // at the line's original timestamp instead of silently dropping it.
-    const matchedSuppressed = new Set(suppressedTranscript.filter((entry) => (
-      entry.duplicateOf !== null && transcriptTurns.some((turn) => turn.id === entry.duplicateOf)
-    )));
-    const standaloneSuppressed = suppressedTranscript.filter((entry) => !matchedSuppressed.has(entry))
+    const standaloneSuppressed = suppressedTranscriptState.standaloneEntries(suppressedTranscript, transcriptTurns)
       .map((entry) => ({ ...entry, suppressedEntry: true }));
     const orderedRows = rows.concat(transcriptGaps.map((gap) => ({ ...gap, gap: true })), standaloneSuppressed)
       .sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
@@ -2515,8 +2494,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
         row.appendChild(copy);
       }
       list.appendChild(row);
-      for (const entry of suppressedTranscript) {
-        if (entry.duplicateOf === null || entry.duplicateOf === undefined || entry.duplicateOf !== turn.id) continue;
+      for (const entry of suppressedTranscriptState.markersForTurn(suppressedTranscript, turn)) {
         list.appendChild(createSuppressedTranscriptMarker(entry));
       }
     }
@@ -2574,25 +2552,9 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
   function clearSuppressedPartial(event) {
     const channel = event && event.channel === 'them' ? 'them' : 'you';
     partialTranscript[channel] = null;
-    const suppressed = normalizeSuppressedTranscript(event, suppressedTranscript.length);
-    if (suppressed) {
-      const duplicateIndex = suppressedTranscript.findIndex((entry) => (
-        suppressed.id ? entry.id === suppressed.id : entry.restoreIndex === suppressed.restoreIndex
-          && entry.ts === suppressed.ts && entry.text === suppressed.text
-      ));
-      if (duplicateIndex === -1) suppressedTranscript.push(suppressed);
-      else {
-        // A late duplicate event can correct duplicateOf for an entry that was
-        // first sent before the linked turn had an id. Merge rather than drop it.
-        const previous = suppressedTranscript[duplicateIndex];
-        suppressedTranscript[duplicateIndex] = {
-          ...previous,
-          ...suppressed,
-          duplicateOf: suppressed.duplicateOf == null ? previous.duplicateOf : suppressed.duplicateOf,
-        };
-      }
-      if (suppressedTranscript.length > 200) suppressedTranscript = suppressedTranscript.slice(-200);
-    }
+    // A late duplicate event can correct duplicateOf for an entry that was
+    // first sent before the linked turn had an id. Merge rather than drop it.
+    suppressedTranscript = suppressedTranscriptState.upsert(suppressedTranscript, event);
     renderTranscriptWorkspace();
   }
 
@@ -5895,7 +5857,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       getRecoverySummary(),
       volyxLens.transcriptSuppressedList(),
     ]);
-    suppressedTranscript = normalizeSuppressedTranscriptEntries(existingSuppressed);
+    suppressedTranscript = suppressedTranscriptState.normalizeEntries(existingSuppressed);
     transcriptTurns = (Array.isArray(existingTranscript) ? existingTranscript : []).map((turn) => normalizeTranscriptTurn(turn)).filter(Boolean);
     renderTaskContext(taskContext);
     loadMeetingHistory({ quiet: true });
