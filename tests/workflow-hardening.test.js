@@ -12,6 +12,13 @@ const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 const UNSIGNED = ['build-macos-unsigned.yml', 'build-windows-unsigned.yml', 'build-linux-unsigned.yml'];
 const SIGNED = ['release-macos.yml', 'release-windows.yml', 'release-linux.yml'];
 const RELEASE_WORKFLOWS = [...UNSIGNED, ...SIGNED];
+const TOKEN_PREPARE_STEP = 'Pre-download the pinned whisper.cpp runtime';
+const RUNTIME_TARGETS = Object.freeze({
+  'build-windows-unsigned.yml': { platform: 'win32', arch: 'x64' },
+  'build-linux-unsigned.yml': { platform: 'linux', arch: '${{ matrix.arch }}' },
+  'release-windows.yml': { platform: 'win32', arch: 'x64' },
+  'release-linux.yml': { platform: 'linux', arch: '${{ matrix.arch }}' },
+});
 
 function loadWorkflow(name) {
   const source = fs.readFileSync(path.join(root, '.github', 'workflows', name), 'utf8');
@@ -81,8 +88,13 @@ test('build and pack steps never receive a repository token', () => {
       for (const step of job.steps || []) {
         if (/electron-builder/.test(String(step.run || ''))) packSteps.push({ jobId, step });
         if (isPublisherJob(jobId)) continue;
-        for (const key of Object.keys(step.env || {})) {
-          assert.doesNotMatch(key, /TOKEN/i, `${name}: ${jobId} step "${step.name || 'unnamed'}" must not receive ${key}`);
+        const tokenKeys = Object.keys(step.env || {}).filter((key) => /TOKEN/i.test(key));
+        if (tokenKeys.length) {
+          assert.equal(step.name, TOKEN_PREPARE_STEP, `${name}: ${jobId} step "${step.name || 'unnamed'}" is the only build step allowed a repository token`);
+          assert.equal(step.env.GITHUB_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+          assert.equal(tokenKeys.length, 1, `${name}: the pre-download step receives only GITHUB_TOKEN`);
+          assert.match(String(step.run || ''), /prepareWhisperRuntime/, `${name}: the token step only provisions the whisper runtime`);
+          assert.doesNotMatch(String(step.run || ''), /electron-builder|before-pack|beforePack/, `${name}: the token step must not run pack hooks`);
         }
         assert.doesNotMatch(String(step.run || ''), /secrets\.GITHUB_TOKEN|github\.token/, `${name}: ${jobId} step "${step.name || 'unnamed'}" must not reference a token`);
       }
@@ -91,6 +103,36 @@ test('build and pack steps never receive a repository token', () => {
     for (const { jobId, step } of packSteps) {
       assert.equal(step.env && step.env.GITHUB_TOKEN, undefined, `${name}: ${jobId} electron-builder step must not receive GITHUB_TOKEN`);
       assert.equal(step.env && step.env.GH_TOKEN, undefined, `${name}: ${jobId} electron-builder step must not receive GH_TOKEN`);
+    }
+  }
+});
+
+test('Windows and Linux release builds pre-download the pinned whisper runtime outside pack hooks', () => {
+  for (const [name, target] of Object.entries(RUNTIME_TARGETS)) {
+    const { workflow } = loadWorkflow(name);
+    const buildId = Object.keys(workflow.jobs).find((jobId) => !isPublisherJob(jobId));
+    const steps = workflow.jobs[buildId].steps || [];
+    const prepareIndex = steps.findIndex((step) => step.name === TOKEN_PREPARE_STEP);
+    const builderIndex = steps.findIndex((step) => /electron-builder/.test(String(step.run || '')));
+    assert.ok(prepareIndex >= 0, `${name} pre-downloads the whisper.cpp runtime`);
+    assert.ok(builderIndex > prepareIndex, `${name} runs the pre-download before electron-builder`);
+    const prepare = steps[prepareIndex];
+    assert.equal(prepare.env && prepare.env.GITHUB_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+    assert.equal(prepare.env && prepare.env.WHISPER_PLATFORM, target.platform);
+    assert.equal(prepare.env && prepare.env.WHISPER_ARCH, target.arch);
+    assert.match(String(prepare.run || ''), /prepareWhisperRuntime/);
+    assert.doesNotMatch(String(prepare.run || ''), /electron-builder/);
+    const builder = steps[builderIndex];
+    assert.equal(builder.env && builder.env.GITHUB_TOKEN, undefined);
+    assert.equal(builder.env && builder.env.GH_TOKEN, undefined);
+  }
+  for (const name of ['build-macos-unsigned.yml', 'release-macos.yml']) {
+    const { workflow } = loadWorkflow(name);
+    const buildId = Object.keys(workflow.jobs).find((jobId) => !isPublisherJob(jobId));
+    for (const step of workflow.jobs[buildId].steps || []) {
+      for (const key of Object.keys(step.env || {})) {
+        assert.doesNotMatch(key, /TOKEN/i, `${name} macOS builds need no repository token (${key})`);
+      }
     }
   }
 });

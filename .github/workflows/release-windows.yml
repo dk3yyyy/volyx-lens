@@ -111,6 +111,19 @@ jobs:
           npm pkg set "build.win.publisherName=$($cert.Subject)"
           Remove-Item $pfx -Force
 
+      - name: Pre-download the pinned whisper.cpp runtime
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WHISPER_PLATFORM: win32
+          WHISPER_ARCH: x64
+        run: |
+          set -euo pipefail
+          node -e '
+            const { prepareWhisperRuntime } = require("./scripts/prepare-whisper-runtime");
+            prepareWhisperRuntime({ platform: process.env.WHISPER_PLATFORM, arch: process.env.WHISPER_ARCH })
+              .catch((error) => { console.error(error && error.message ? error.message : error); process.exit(1); });
+          '
       - name: Build NSIS installer
         shell: bash
         env:
