@@ -75,29 +75,98 @@ function copyRegularFileNoFollow(source, destination, maxBytes) {
   }
 }
 
+function writeFileAtomicNoFollow(filePath, contents) {
+  const temporary = `${filePath}.scrub-${process.pid}.tmp`;
+  let fd = null;
+  try {
+    fd = fs.openSync(
+      temporary,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | NO_FOLLOW,
+      0o600,
+    );
+    fs.writeFileSync(fd, contents);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    fs.chmodSync(temporary, 0o600);
+    fs.renameSync(temporary, filePath);
+    return true;
+  } catch {
+    if (fd !== null) try { fs.closeSync(fd); } catch {}
+    try { fs.unlinkSync(temporary); } catch {}
+    return false;
+  }
+}
+
+// The destination now holds the authoritative copy (copied now or earlier), so
+// remove credential material from the legacy profile. Leaving a plaintext key
+// in the old directory defeats the store's own plaintext scrub.
+function scrubLegacySecrets(source, fileName) {
+  try {
+    if (hasSymlinkComponent(source)) return false;
+    const stat = fs.lstatSync(source);
+    if (!stat.isFile()) return false;
+    const record = JSON.parse(fs.readFileSync(source, 'utf8'));
+    if (!record || typeof record !== 'object' || Array.isArray(record)) return false;
+    let changed = false;
+    if (fileName === 'volyx-lens-data.json') {
+      if (Object.prototype.hasOwnProperty.call(record, 'apiKeys')) {
+        delete record.apiKeys;
+        changed = true;
+      }
+      const credentials = record.credentials;
+      if (credentials && typeof credentials === 'object' && (
+        credentials.mode === 'plaintext-fallback'
+        || (credentials.values && typeof credentials.values === 'object' && Object.keys(credentials.values).length > 0)
+      )) {
+        record.credentials = { version: 1, mode: 'memory-only', values: {} };
+        changed = true;
+      }
+    } else if (fileName === 'personal-context.json') {
+      const values = record.values && typeof record.values === 'object' ? record.values : null;
+      if (record.mode === 'plaintext-fallback' || (values && Object.keys(values).length > 0)) {
+        record.version = Number.isFinite(record.version) ? record.version : 1;
+        record.mode = 'memory-only';
+        record.values = {};
+        changed = true;
+      }
+    }
+    if (!changed) return false;
+    return writeFileAtomicNoFollow(source, `${JSON.stringify(record, null, 2)}\n`);
+  } catch {
+    return false;
+  }
+}
+
 function migrateLegacyUserData({ legacyUserData, currentUserData, maxBytes = DEFAULT_MAX_BYTES } = {}) {
-  if (!legacyUserData || !currentUserData) return { migrated: [] };
+  if (!legacyUserData || !currentUserData) return { migrated: [], scrubbed: [] };
   const legacy = path.resolve(String(legacyUserData));
   const current = path.resolve(String(currentUserData));
   const limit = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : DEFAULT_MAX_BYTES;
-  if (legacy === current || !isCanonicalDirectory(legacy) || hasSymlinkComponent(current)) return { migrated: [] };
+  if (legacy === current || !isCanonicalDirectory(legacy) || hasSymlinkComponent(current)) return { migrated: [], scrubbed: [] };
 
   const migrated = [];
+  const scrubbed = [];
   for (const entry of FILES) {
     const source = path.join(legacy, entry.source);
+    if (hasSymlinkComponent(source)) continue;
     const destination = path.join(current, entry.destination);
-    if (fs.existsSync(destination) || hasSymlinkComponent(source)) continue;
-    try { fs.mkdirSync(current, { recursive: true, mode: 0o700 }); }
-    catch { continue; }
-    if (!isCanonicalDirectory(legacy) || !isCanonicalDirectory(current)) continue;
-    if (!copyRegularFileNoFollow(source, destination, limit)) continue;
-    if (!isCanonicalDirectory(legacy) || !isCanonicalDirectory(current)) {
-      try { fs.unlinkSync(destination); } catch {}
-      continue;
+    if (!fs.existsSync(destination)) {
+      try { fs.mkdirSync(current, { recursive: true, mode: 0o700 }); }
+      catch { continue; }
+      if (!isCanonicalDirectory(legacy) || !isCanonicalDirectory(current)) continue;
+      if (!copyRegularFileNoFollow(source, destination, limit)) continue;
+      if (!isCanonicalDirectory(legacy) || !isCanonicalDirectory(current)) {
+        try { fs.unlinkSync(destination); } catch {}
+        continue;
+      }
+      migrated.push(entry.destination);
     }
-    migrated.push(entry.destination);
+    if (isCanonicalDirectory(legacy) && isCanonicalDirectory(current) && scrubLegacySecrets(source, entry.source)) {
+      scrubbed.push(entry.source);
+    }
   }
-  return { migrated };
+  return { migrated, scrubbed };
 }
 
 module.exports = { migrateLegacyUserData, DEFAULT_MAX_BYTES, hasSymlinkComponent };
