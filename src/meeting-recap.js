@@ -1,6 +1,16 @@
 const RECAP_SINGLE_REQUEST_CHARACTERS = 48000;
 const RECAP_CHUNK_CHARACTERS = 12000;
 const MAX_RECAP_CHUNKS = 12;
+// Safety bounds for the exported helpers. A transcript is already bounded by
+// MAX_RECORD_TURNS at capture time, but direct callers can ask for tiny chunks
+// or a single sampled part. These keep the work finite and predictable.
+const MAX_RECAP_SPLIT_CHUNKS = 4096;
+const MIN_RECAP_CHUNK_CHARACTERS = 1;
+
+function positiveInteger(value, fallback) {
+  const number = Math.floor(Number(value));
+  return Number.isFinite(number) && number > 0 ? Math.max(MIN_RECAP_CHUNK_CHARACTERS, number) : fallback;
+}
 
 function transcriptText(turns) {
   return (Array.isArray(turns) ? turns : [])
@@ -14,13 +24,25 @@ function transcriptText(turns) {
 }
 
 function splitBounded(text, maxCharacters) {
+  const source = String(text || '').trim();
+  if (!source) return [];
+  // Non-positive/NaN budgets used to make the loop push empty chunks until the
+  // array threw a RangeError. Fall back to the normal chunk size instead.
+  const requested = positiveInteger(maxCharacters, RECAP_CHUNK_CHARACTERS);
+  // Raise the effective budget when the transcript would otherwise need more
+  // than MAX_RECAP_SPLIT_CHUNKS chunks, so a tiny budget cannot materialize
+  // millions of strings only for evenlySample() to discard almost all of them.
+  const budget = Math.max(requested, Math.ceil(source.length / MAX_RECAP_SPLIT_CHUNKS));
   const chunks = [];
-  let remaining = String(text || '').trim();
-  while (remaining.length > maxCharacters) {
-    let cut = remaining.lastIndexOf('\n', maxCharacters);
-    if (cut < maxCharacters * 0.6) cut = remaining.lastIndexOf(' ', maxCharacters);
-    if (cut < maxCharacters * 0.6) cut = maxCharacters;
-    chunks.push(remaining.slice(0, cut).trim());
+  let remaining = source;
+  while (remaining.length > budget) {
+    let cut = remaining.lastIndexOf('\n', budget);
+    if (cut < budget * 0.6) cut = remaining.lastIndexOf(' ', budget);
+    if (cut < budget * 0.6) cut = budget;
+    // Always advance at least one character, even for pathological input.
+    if (!(cut > 0)) cut = 1;
+    const chunk = remaining.slice(0, cut).trim();
+    if (chunk) chunks.push(chunk);
     remaining = remaining.slice(cut).trim();
   }
   if (remaining) chunks.push(remaining);
@@ -28,11 +50,16 @@ function splitBounded(text, maxCharacters) {
 }
 
 function evenlySample(chunks, maximum) {
-  if (chunks.length <= maximum) return chunks;
+  const source = Array.isArray(chunks) ? chunks : [];
+  const limit = positiveInteger(maximum, 0);
+  if (!limit || source.length <= limit) return source.slice(0, limit);
+  // With one sampled part there is no interval to spread across; keep the
+  // first chunk rather than dividing by (maximum - 1) and picking undefined.
+  if (limit === 1) return [source[0]];
   const selected = [];
-  for (let index = 0; index < maximum; index += 1) {
-    const sourceIndex = Math.round(index * (chunks.length - 1) / (maximum - 1));
-    selected.push(chunks[sourceIndex]);
+  for (let index = 0; index < limit; index += 1) {
+    const sourceIndex = Math.round(index * (source.length - 1) / (limit - 1));
+    selected.push(source[sourceIndex]);
   }
   return selected;
 }
@@ -43,11 +70,12 @@ function planMeetingRecap(turns, {
   maxChunks = MAX_RECAP_CHUNKS,
 } = {}) {
   const text = transcriptText(turns);
-  if (text.length <= singleRequestCharacters) {
+  const singleLimit = positiveInteger(singleRequestCharacters, RECAP_SINGLE_REQUEST_CHARACTERS);
+  if (text.length <= singleLimit) {
     return { requiresChunking: false, sourceCharacters: text.length, chunks: text ? [text] : [], sampled: false, requestCount: text ? 1 : 0 };
   }
   const allChunks = splitBounded(text, chunkCharacters);
-  const chunks = evenlySample(allChunks, maxChunks);
+  const chunks = evenlySample(allChunks, positiveInteger(maxChunks, MAX_RECAP_CHUNKS));
   return {
     requiresChunking: true,
     sourceCharacters: text.length,
@@ -61,7 +89,9 @@ module.exports = {
   RECAP_SINGLE_REQUEST_CHARACTERS,
   RECAP_CHUNK_CHARACTERS,
   MAX_RECAP_CHUNKS,
+  MAX_RECAP_SPLIT_CHUNKS,
   transcriptText,
   splitBounded,
+  evenlySample,
   planMeetingRecap,
 };
