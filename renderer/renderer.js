@@ -5874,6 +5874,7 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
 
   // ---- boot --------------------------------------------------------------
   (async function boot() {
+    try {
     let existingTranscript;
     let recovery;
     let existingSuppressed;
@@ -5919,7 +5920,15 @@ $('#meeting-notes-generate').addEventListener('click', async () => {
       volyxLens.setModalState(true);
       meetingRecoveryDialog.showModal();
     }
-    localizeKeyLabels();
-    volyxLens.rendererReady();
+      localizeKeyLabels();
+    } catch (error) {
+      showStatus(error && error.message
+        ? `Volyx Lens could not finish starting: ${error.message}`
+        : 'Volyx Lens could not finish starting.');
+    } finally {
+      // Main waits for this signal; always send it so a startup failure shows
+      // an error instead of leaving the window half-initialised.
+      volyxLens.rendererReady();
+    }
   })();
 })();
