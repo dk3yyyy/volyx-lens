@@ -11,6 +11,40 @@ public struct SystemAudioConstants {
     public static let maxQueuedFrames = 100
 }
 
+/// Mirrors `FrameBackpressure` in native/macos-system-audio.swift: PCM frames
+/// beyond the writer queue limit are refused and counted so a `dropped` event
+/// can report silent audio loss.
+public struct FrameBackpressure {
+    public private(set) var queued = 0
+    public private(set) var dropped = 0
+
+    public init() {}
+
+    public mutating func reserve() -> Bool {
+        if queued >= SystemAudioConstants.maxQueuedFrames {
+            dropped += 1
+            return false
+        }
+        queued += 1
+        return true
+    }
+
+    public mutating func release() {
+        queued = max(0, queued - 1)
+    }
+
+    public mutating func takeDropped() -> Int {
+        let count = dropped
+        dropped = 0
+        return count
+    }
+}
+
+/// Builds the `dropped` event payload emitted when writer backpressure drops PCM.
+public func droppedEventPayload(count: Int) -> [String: Any] {
+    ["event": "dropped", "count": count, "samples": count * SystemAudioConstants.frameSamples]
+}
+
 public enum SystemAudioEventCode: String {
     case unsupportedOS = "unsupported_os"
     case permissionDenied = "permission_denied"

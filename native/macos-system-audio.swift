@@ -61,6 +61,40 @@ private final class StopCommandReader: @unchecked Sendable {
     }
 }
 
+// Admission control for the writer queue. `queued` counts PCM frames handed to
+// the serial writer but not yet written; `dropped` counts PCM frames refused
+// under backpressure since the last report. Reporting the drops as a `dropped`
+// event keeps silent audio loss observable without breaking the strictly
+// consecutive sequence numbers the JS frame parser requires.
+private struct FrameBackpressure {
+    private(set) var queued = 0
+    private(set) var dropped = 0
+
+    mutating func reserve() -> Bool {
+        if queued >= maxQueuedFrames {
+            dropped += 1
+            return false
+        }
+        queued += 1
+        return true
+    }
+
+    mutating func release() {
+        queued = max(0, queued - 1)
+    }
+
+    mutating func takeDropped() -> Int {
+        let count = dropped
+        dropped = 0
+        return count
+    }
+}
+
+// Counts are PCM frames of `frameSamples` samples (20 ms each at 24 kHz).
+private func droppedEventPayload(count: Int) -> [String: Any] {
+    ["event": "dropped", "count": count, "samples": count * frameSamples]
+}
+
 private enum EventCode: String {
     case unsupportedOS = "unsupported_os"
     case permissionDenied = "permission_denied"
@@ -75,7 +109,7 @@ private enum EventCode: String {
 private final class FrameWriter {
     private let queue = DispatchQueue(label: "ai.volyx.lens.system-audio.writer")
     private let lock = NSLock()
-    private var queuedPCM = 0
+    private var backpressure = FrameBackpressure()
     private var sequence: UInt32 = 0
     private var failed = false
 
@@ -87,10 +121,21 @@ private final class FrameWriter {
     func pcm(_ data: Data) {
         guard data.count == frameBytes else { return }
         lock.lock()
-        if failed || queuedPCM >= maxQueuedFrames { lock.unlock(); return }
-        queuedPCM += 1
+        if failed { lock.unlock(); return }
+        let reserved = backpressure.reserve()
         lock.unlock()
+        guard reserved else { return }
         enqueue(type: 2, payload: data, countsAsPCM: true)
+    }
+
+    // Waits for every frame/event already queued to reach stdout, then reports
+    // any PCM frames dropped since the last report. Called before exit so the
+    // terminal `stopped`/`error` events are not lost to process teardown and no
+    // fixed sleep is needed.
+    func drain() {
+        queue.sync {
+            self.writePendingDroppedEvent()
+        }
     }
 
     private func enqueue(type: UInt8, payload: Data, countsAsPCM: Bool) {
@@ -98,25 +143,40 @@ private final class FrameWriter {
             guard let self else { return }
             defer {
                 if countsAsPCM {
-                    self.lock.lock(); self.queuedPCM = max(0, self.queuedPCM - 1); self.lock.unlock()
+                    self.lock.lock(); self.backpressure.release(); self.lock.unlock()
                 }
             }
-            self.lock.lock()
-            let shouldWrite = !self.failed
-            let currentSequence = self.sequence
-            self.sequence &+= 1
-            self.lock.unlock()
-            guard shouldWrite else { return }
-            var frame = Data(capacity: 16 + payload.count)
-            frame.append(contentsOf: [0x56, 0x4c, 0x41, 0x55, 1, type, 0, 0])
-            var length = UInt32(payload.count).bigEndian
-            var sequence = currentSequence.bigEndian
-            withUnsafeBytes(of: &length) { frame.append(contentsOf: $0) }
-            withUnsafeBytes(of: &sequence) { frame.append(contentsOf: $0) }
-            frame.append(payload)
-            do { try FileHandle.standardOutput.write(contentsOf: frame) }
-            catch { self.lock.lock(); self.failed = true; self.lock.unlock() }
+            self.writePendingDroppedEvent()
+            self.writeFrame(type: type, payload: payload)
         }
+    }
+
+    private func writePendingDroppedEvent() {
+        lock.lock()
+        let dropped = backpressure.takeDropped()
+        lock.unlock()
+        guard dropped > 0,
+              let data = try? JSONSerialization.data(withJSONObject: droppedEventPayload(count: dropped)),
+              data.count <= 65_536 else { return }
+        writeFrame(type: 1, payload: data)
+    }
+
+    private func writeFrame(type: UInt8, payload: Data) {
+        lock.lock()
+        let shouldWrite = !failed
+        let currentSequence = sequence
+        if shouldWrite { sequence &+= 1 }
+        lock.unlock()
+        guard shouldWrite else { return }
+        var frame = Data(capacity: 16 + payload.count)
+        frame.append(contentsOf: [0x56, 0x4c, 0x41, 0x55, 1, type, 0, 0])
+        var length = UInt32(payload.count).bigEndian
+        var sequence = currentSequence.bigEndian
+        withUnsafeBytes(of: &length) { frame.append(contentsOf: $0) }
+        withUnsafeBytes(of: &sequence) { frame.append(contentsOf: $0) }
+        frame.append(payload)
+        do { try FileHandle.standardOutput.write(contentsOf: frame) }
+        catch { lock.lock(); failed = true; lock.unlock() }
     }
 }
 
@@ -220,7 +280,9 @@ private final class CaptureController {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             guard let display = content.displays.sorted(by: { $0.displayID < $1.displayID }).first else {
-                writer.event(["event": "error", "code": EventCode.noDisplay.rawValue, "fatal": true]); return 3
+                writer.event(["event": "error", "code": EventCode.noDisplay.rawValue, "fatal": true])
+                writer.drain()
+                return 3
             }
             let ownPID = ProcessInfo.processInfo.processIdentifier
             let excluded = content.applications.filter { $0.processID == ownPID || $0.bundleIdentifier == "ai.volyx.lens" }
@@ -263,15 +325,19 @@ private final class CaptureController {
             await stopped.wait()
             stopping = true
             try? await captureStream.stopCapture()
+            // Wait for the capture queue after the stream stopped so no PCM
+            // callback can enqueue after the writer drain below.
+            audioQueue.sync {}
+            writer.drain()
             writer.event(["event": "stopped", "reason": "requested"])
-            usleep(100_000)
+            writer.drain()
             return 0
         } catch {
             let nsError = error as NSError
             let code: EventCode = nsError.domain == "com.apple.ScreenCaptureKit.SCStreamErrorDomain" && nsError.code == -3801 ? .permissionDenied : .streamStartFailed
             writer.event(["event": "error", "code": code.rawValue, "fatal": true])
             FileHandle.standardError.write(Data("system_audio_failure\n".utf8))
-            usleep(100_000)
+            writer.drain()
             return 2
         }
     }

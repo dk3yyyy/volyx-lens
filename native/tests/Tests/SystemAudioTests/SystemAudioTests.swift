@@ -246,6 +246,49 @@ final class SystemAudioTests: XCTestCase {
         XCTAssertFalse(isValidPCMFrameSize(data))
     }
 
+    // MARK: - Frame Backpressure and Drop Reporting Tests
+
+    func testFrameBackpressure_RefusesAndCountsFramesBeyondQueueLimit() {
+        var backpressure = FrameBackpressure()
+        for _ in 0..<SystemAudioConstants.maxQueuedFrames {
+            XCTAssertTrue(backpressure.reserve())
+        }
+        XCTAssertEqual(backpressure.queued, SystemAudioConstants.maxQueuedFrames)
+        XCTAssertEqual(backpressure.dropped, 0)
+
+        // Backpressure: the writer queue is saturated, so new frames are refused.
+        XCTAssertFalse(backpressure.reserve())
+        XCTAssertFalse(backpressure.reserve())
+        XCTAssertEqual(backpressure.dropped, 2)
+        XCTAssertEqual(backpressure.queued, SystemAudioConstants.maxQueuedFrames)
+
+        // The report drains once and resets so counts are not emitted twice.
+        XCTAssertEqual(backpressure.takeDropped(), 2)
+        XCTAssertEqual(backpressure.takeDropped(), 0)
+        XCTAssertEqual(backpressure.dropped, 0)
+
+        // Once a slot frees up, the next frame is accepted and a new drop is counted.
+        backpressure.release()
+        XCTAssertTrue(backpressure.reserve())
+        XCTAssertFalse(backpressure.reserve())
+        XCTAssertEqual(backpressure.takeDropped(), 1)
+    }
+
+    func testFrameBackpressure_ReleaseNeverGoesNegative() {
+        var backpressure = FrameBackpressure()
+        backpressure.release()
+        XCTAssertEqual(backpressure.queued, 0)
+        XCTAssertTrue(backpressure.reserve())
+    }
+
+    func testDroppedEventPayload_ReportsFrameAndSampleCounts() {
+        let payload = droppedEventPayload(count: 3)
+        XCTAssertEqual(payload["event"] as? String, "dropped")
+        XCTAssertEqual(payload["count"] as? Int, 3)
+        XCTAssertEqual(payload["samples"] as? Int, 3 * SystemAudioConstants.frameSamples)
+        XCTAssertNotNil(serializeToJSON(payload))
+    }
+
     // MARK: - Stop Command Parsing Tests
 
     func testContainsStopCommand_ValidCommand_ReturnsTrue() {

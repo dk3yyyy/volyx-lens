@@ -57,6 +57,25 @@ test('system-audio frame parser fails closed on malformed, out-of-order, or pre-
   assert.throws(() => parseFrames({ buffer: Buffer.alloc(0), lastSequence: null, ready: false }, Buffer.alloc(140000), handlers), /protocol_overflow/);
 });
 
+test('system-audio frame parser accepts dropped events between consecutive frames', () => {
+  const dropped = frame(TYPE_EVENT, { event: 'dropped', count: 3, samples: 1440 }, 0);
+  const ready = frame(TYPE_EVENT, { event: 'ready', format: { encoding: 's16le', sampleRate: 24000, channels: 1, frameSamples: 480 } }, 1);
+  const pcm = frame(TYPE_PCM, Buffer.alloc(960, 4), 2);
+  const state = { buffer: Buffer.alloc(0), lastSequence: null, ready: false };
+  const events = [];
+  const chunks = [];
+  const handlers = {
+    onEvent: (event) => { events.push(event); if (event.event === 'ready') state.ready = true; },
+    onPcm: (chunk) => chunks.push(chunk),
+  };
+  parseFrames(state, Buffer.concat([dropped, ready, pcm]), handlers);
+  assert.deepEqual(events.map((event) => event.event), ['dropped', 'ready']);
+  assert.equal(events[0].count, 3);
+  assert.equal(events[0].samples, 1440);
+  assert.equal(chunks.length, 1);
+  assert.equal(state.lastSequence, 2);
+});
+
 test('system-audio helper validation rejects missing executables', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'volyx-audio-'));
   const helper = path.join(dir, 'helper');
@@ -122,4 +141,10 @@ test('renderer keeps macOS system PCM out of the preload boundary', () => {
   assert.match(swift, /let stopLatch = stopped/);
   assert.match(swift, /DispatchQueue\.global\(\)\.async \{[\s\S]*stopLatch\.signal\(\)/);
   assert.doesNotMatch(swift, /DispatchQueue\.global\(\)\.async \{ \[weak self\]/);
+  assert.match(swift, /private struct FrameBackpressure/);
+  assert.match(swift, /"event": "dropped"/);
+  assert.match(swift, /func drain\(\)/);
+  assert.match(swift, /audioQueue\.sync \{\}/);
+  assert.match(swift, /writer\.drain\(\)/);
+  assert.doesNotMatch(swift, /usleep\(/, 'exit must drain the writer instead of sleeping');
 });
