@@ -46,6 +46,15 @@ struct ActiveStream {
     thread: JoinHandle<()>,
 }
 
+impl ActiveStream {
+    /// True once the worker thread has returned or panicked. Its receiver is
+    /// dropped with the thread, so the sender is closed and no command can be
+    /// delivered anymore.
+    fn is_finished(&self) -> bool {
+        self.thread.is_finished()
+    }
+}
+
 // Parakeet spends a small, finite boosting budget. These caps mirror the JS
 // client so a hand-written request cannot widen the budget either.
 const MAX_VOCABULARY_TERMS: usize = 40;
@@ -827,21 +836,40 @@ fn run_stream_thread(
 }
 
 fn end_stream(stream: ActiveStream, command: StreamCommand) -> Result<(), String> {
-    let send_error = stream
-        .sender
-        .send(command)
-        .err()
-        .map(|error| format!("Could not stop speech stream: {error}"));
-    let join_error = stream
-        .thread
-        .join()
-        .err()
-        .map(|_| "Speech stream worker thread failed.".to_string());
-    match (send_error, join_error) {
-        (Some(send_error), Some(join_error)) => Err(format!("{send_error} {join_error}")),
-        (Some(error), None) | (None, Some(error)) => Err(error),
-        (None, None) => Ok(()),
+    let delivered = stream.sender.send(command).is_ok();
+    let join_error = stream.thread.join().err();
+    match (delivered, join_error) {
+        // A closed channel means the worker already exited (clean return or
+        // panic): the stream is stopped either way, so finish/cancel are
+        // idempotent instead of reporting "closed channel".
+        (false, _) => Ok(()),
+        // The command was delivered, so a panic while handling it is a real
+        // stop failure rather than an already-stopped stream.
+        (true, Some(_)) => Err("Speech stream worker thread failed.".to_string()),
+        (true, None) => Ok(()),
     }
+}
+
+/// Removes entries whose worker thread has already exited so a finished stream
+/// cannot keep its channel reserved (blocking a restart) or keep `load` busy.
+fn prune_finished_streams(streams: &mut HashMap<String, ActiveStream>) {
+    let finished: Vec<String> = streams
+        .iter()
+        .filter(|(_, stream)| stream.is_finished())
+        .map(|(channel, _)| channel.clone())
+        .collect();
+    for channel in finished {
+        if let Some(stream) = streams.remove(&channel) {
+            let _ = stream.thread.join();
+        }
+    }
+}
+
+fn stream_unavailable(channel: &str) -> (String, String) {
+    (
+        "speech_stream_failed".to_string(),
+        format!("The local {channel} stream is no longer available."),
+    )
 }
 
 fn command_name(request: &Value) -> &str {
@@ -1102,6 +1130,7 @@ fn handle_request(
             Ok(json!({ "unloaded": true }))
         }
         "load" => {
+            prune_finished_streams(streams);
             if !streams.is_empty() {
                 return (
                     id,
@@ -1274,6 +1303,7 @@ fn handle_request(
                     )),
                 );
             }
+            prune_finished_streams(streams);
             if streams.contains_key(channel) {
                 return (
                     id,
@@ -1351,6 +1381,9 @@ fn handle_request(
                     )),
                 );
             };
+            if stream.is_finished() {
+                return (id, Err(stream_unavailable(channel)));
+            }
             let sample_rate = match request_sample_rate(request) {
                 Ok(rate) => rate,
                 Err(error) => return (id, Err(error)),
@@ -1365,10 +1398,7 @@ fn handle_request(
                     "speech_stream_backpressure".to_string(),
                     format!("The local {channel} stream could not keep up with audio input."),
                 )),
-                Err(TrySendError::Disconnected(_)) => Err((
-                    "speech_stream_failed".to_string(),
-                    format!("The local {channel} stream is no longer available."),
-                )),
+                Err(TrySendError::Disconnected(_)) => Err(stream_unavailable(channel)),
             }
         }
         "stream-boundary" => {
@@ -1385,6 +1415,9 @@ fn handle_request(
                     )),
                 );
             };
+            if stream.is_finished() {
+                return (id, Err(stream_unavailable(channel)));
+            }
             stream
                 .sender
                 .try_send(StreamCommand::Boundary)
@@ -1394,10 +1427,7 @@ fn handle_request(
                         "speech_stream_backpressure".to_string(),
                         format!("The local {channel} stream could not keep up with audio input."),
                     ),
-                    TrySendError::Disconnected(_) => (
-                        "speech_stream_failed".to_string(),
-                        format!("The local {channel} stream is no longer available."),
-                    ),
+                    TrySendError::Disconnected(_) => stream_unavailable(channel),
                 })
         }
         "stream-finish" | "stream-cancel" => {
@@ -1502,10 +1532,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        audio_to_16khz, backend_for_preference, diarize_preset, ensure_base64_audio_size,
-        handle_request, is_cpu_backend, is_tuning_rejection, pcm16_base64_to_16khz,
-        request_sample_rate, request_stream_tuning, request_vocabulary, should_fallback_to_cpu,
-        speaker_segments_json, stream_ready_info, transcript_segments_json, StreamTuning,
+        audio_to_16khz, backend_for_preference, diarize_preset, end_stream,
+        ensure_base64_audio_size, handle_request, is_cpu_backend, is_tuning_rejection,
+        pcm16_base64_to_16khz, prune_finished_streams, request_sample_rate, request_stream_tuning,
+        request_vocabulary, should_fallback_to_cpu, speaker_segments_json, stream_ready_info,
+        transcript_segments_json, ActiveStream, StreamCommand, StreamTuning,
     };
     use base64::Engine;
     use hound::{SampleFormat, WavSpec, WavWriter};
@@ -1518,10 +1549,45 @@ mod tests {
         current: &mut Option<super::LoadedModel>,
     ) -> (Option<u64>, Result<serde_json::Value, (String, String)>) {
         let mut streams = std::collections::HashMap::new();
+        call_with_streams(request, current, &mut streams)
+    }
+
+    fn call_with_streams(
+        request: &serde_json::Value,
+        current: &mut Option<super::LoadedModel>,
+        streams: &mut std::collections::HashMap<String, ActiveStream>,
+    ) -> (Option<u64>, Result<serde_json::Value, (String, String)>) {
         let mut vad = None;
         let mut diarizer = None;
         let output = Arc::new(Mutex::new(io::stdout()));
-        handle_request(request, current, &mut streams, &mut vad, &mut diarizer, output)
+        handle_request(request, current, streams, &mut vad, &mut diarizer, output)
+    }
+
+    fn finished_stream() -> ActiveStream {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(4);
+        let thread = std::thread::spawn(move || drop(receiver));
+        while !thread.is_finished() {
+            std::thread::yield_now();
+        }
+        ActiveStream { sender, thread }
+    }
+
+    fn panicked_stream() -> ActiveStream {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(4);
+        let thread = std::thread::spawn(move || {
+            let _ = receiver;
+            panic!("synthetic stream panic");
+        });
+        while !thread.is_finished() {
+            std::thread::yield_now();
+        }
+        ActiveStream { sender, thread }
+    }
+
+    fn live_stream() -> ActiveStream {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(4);
+        let thread = std::thread::spawn(move || while receiver.recv().is_ok() {});
+        ActiveStream { sender, thread }
     }
 
     fn wav(samples: &[i16], sample_rate: u32, channels: u16) -> Vec<u8> {
@@ -1998,5 +2064,165 @@ mod tests {
         assert!(message.contains("maximum accepted"), "{message}");
         assert!(pcm16_base64_to_16khz(&oversized, 24_000).is_err());
         assert!(ensure_base64_audio_size("AAAA", "PCM").is_ok());
+    }
+
+    #[test]
+    fn prune_finished_streams_keeps_live_entries() {
+        let mut streams = std::collections::HashMap::new();
+        streams.insert("you".to_string(), finished_stream());
+        streams.insert("them".to_string(), live_stream());
+        prune_finished_streams(&mut streams);
+        assert!(!streams.contains_key("you"));
+        assert!(streams.contains_key("them"));
+    }
+
+    #[test]
+    fn end_stream_stops_a_running_stream() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(4);
+        let thread = std::thread::spawn(move || match receiver.recv() {
+            Ok(StreamCommand::Finish) => {}
+            _ => panic!("stream worker received an unexpected command"),
+        });
+        let stream = ActiveStream { sender, thread };
+        assert!(end_stream(stream, StreamCommand::Finish).is_ok());
+    }
+
+    #[test]
+    fn end_stream_treats_closed_channels_as_already_stopped() {
+        // Finished cleanly after a speech.error (receiver dropped, thread done).
+        assert!(end_stream(finished_stream(), StreamCommand::Finish).is_ok());
+        // Finished by panicking before the stop command could be delivered.
+        assert!(end_stream(panicked_stream(), StreamCommand::Cancel).is_ok());
+    }
+
+    #[test]
+    fn end_stream_reports_a_panic_after_delivering_the_command() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(4);
+        let thread = std::thread::spawn(move || {
+            if let Ok(StreamCommand::Finish) = receiver.recv() {
+                panic!("synthetic stop panic");
+            }
+        });
+        let stream = ActiveStream { sender, thread };
+        let error = end_stream(stream, StreamCommand::Finish).unwrap_err();
+        assert!(error.contains("worker thread failed"), "{error}");
+    }
+
+    #[test]
+    fn stream_finish_and_cancel_accept_dead_streams() {
+        for (command, finished) in [("stream-finish", true), ("stream-cancel", false)] {
+            for dead in [finished_stream(), panicked_stream()] {
+                let mut streams = std::collections::HashMap::new();
+                streams.insert("you".to_string(), dead);
+                let request = serde_json::json!({
+                    "id": 1,
+                    "command": command,
+                    "channel": "you"
+                });
+                let mut current = None;
+                let (id, result) = call_with_streams(&request, &mut current, &mut streams);
+                assert_eq!(id, Some(1));
+                assert_eq!(result, Ok(serde_json::json!({ "finished": finished })));
+                assert!(streams.is_empty(), "the dead entry must be released");
+            }
+        }
+    }
+
+    #[test]
+    fn unload_accepts_dead_streams() {
+        let mut streams = std::collections::HashMap::new();
+        streams.insert("you".to_string(), finished_stream());
+        streams.insert("them".to_string(), panicked_stream());
+        let request = serde_json::json!({ "id": 1, "command": "unload" });
+        let mut current = None;
+        let (_, result) = call_with_streams(&request, &mut current, &mut streams);
+        assert_eq!(result, Ok(serde_json::json!({ "unloaded": true })));
+        assert!(streams.is_empty());
+    }
+
+    #[test]
+    fn stream_start_prunes_dead_streams_before_the_already_started_check() {
+        for dead in [finished_stream(), panicked_stream()] {
+            let mut streams = std::collections::HashMap::new();
+            streams.insert("you".to_string(), dead);
+            let request = serde_json::json!({
+                "id": 1,
+                "command": "stream-start",
+                "modelId": "fake",
+                "path": "/definitely-missing-volyx-model.gguf",
+                "channel": "you"
+            });
+            let mut current = None;
+            let (_, result) = call_with_streams(&request, &mut current, &mut streams);
+            let (code, _) = result.unwrap_err();
+            // The dead entry is pruned, so the request reaches the model load
+            // and fails there instead of returning speech_stream_already_started.
+            assert_eq!(code, "model_load_failed");
+            assert!(streams.is_empty(), "dead entry must be pruned");
+        }
+    }
+
+    #[test]
+    fn stream_start_still_rejects_a_live_stream() {
+        let mut streams = std::collections::HashMap::new();
+        streams.insert("you".to_string(), live_stream());
+        let request = serde_json::json!({
+            "id": 1,
+            "command": "stream-start",
+            "modelId": "fake",
+            "path": "/definitely-missing-volyx-model.gguf",
+            "channel": "you"
+        });
+        let mut current = None;
+        let (_, result) = call_with_streams(&request, &mut current, &mut streams);
+        let (code, _) = result.unwrap_err();
+        assert_eq!(code, "speech_stream_already_started");
+        assert!(streams.contains_key("you"));
+    }
+
+    #[test]
+    fn load_prunes_dead_streams_before_the_busy_check() {
+        for dead in [finished_stream(), panicked_stream()] {
+            let mut streams = std::collections::HashMap::new();
+            streams.insert("you".to_string(), dead);
+            let request = serde_json::json!({
+                "id": 1,
+                "command": "load",
+                "modelId": "fake",
+                "path": "/definitely-missing-volyx-model.gguf"
+            });
+            let mut current = None;
+            let (_, result) = call_with_streams(&request, &mut current, &mut streams);
+            let (code, _) = result.unwrap_err();
+            assert_eq!(code, "model_load_failed");
+            assert!(streams.is_empty(), "dead entry must be pruned");
+        }
+    }
+
+    #[test]
+    fn stream_commands_report_failed_for_finished_streams() {
+        for request in [
+            serde_json::json!({
+                "id": 1,
+                "command": "stream-feed",
+                "channel": "you",
+                "pcm16Base64": "AAAA"
+            }),
+            serde_json::json!({
+                "id": 1,
+                "command": "stream-boundary",
+                "channel": "you"
+            }),
+        ] {
+            let mut streams = std::collections::HashMap::new();
+            streams.insert("you".to_string(), finished_stream());
+            let mut current = None;
+            let (_, result) = call_with_streams(&request, &mut current, &mut streams);
+            let (code, message) = result.unwrap_err();
+            assert_eq!(code, "speech_stream_failed");
+            assert!(message.contains("no longer available"), "{message}");
+            // Kept until finish/cancel so cleanup stays idempotent.
+            assert!(streams.contains_key("you"));
+        }
     }
 }
