@@ -132,10 +132,17 @@ async function transcribeOffline(wav, { env = process.env, language = '', prompt
   const generation = cancellationGeneration;
   const jobState = { cancelled: false, timedOut: false };
   pendingJobs.add(jobState);
-  const job = offlineQueue.catch(() => {}).then(() => {
+  const job = offlineQueue.catch(() => {}).then(async () => {
     if (jobState.cancelled || generation !== cancellationGeneration) throw offlineError('Offline transcription was cancelled.', 'offline_cancelled');
-    if (config.server) return transcribeViaServer(wav, { config, language, prompt, sessionFactory });
-    return runWhisperCli({ ...config, wav, language, prompt, timeoutMs, spawnImpl, jobState });
+    const text = config.server
+      ? await transcribeViaServer(wav, { config, language, prompt, sessionFactory })
+      : await runWhisperCli({ ...config, wav, language, prompt, timeoutMs, spawnImpl, jobState });
+    // A cancel that landed while the job was finishing must not let its audio
+    // travel any further down the STT chain.
+    if (jobState.cancelled || generation !== cancellationGeneration) {
+      throw offlineError('Offline transcription was cancelled.', 'offline_cancelled');
+    }
+    return text;
   }).finally(() => pendingJobs.delete(jobState));
   offlineQueue = job.catch(() => {});
   return job;
@@ -190,7 +197,24 @@ async function transcribeViaServer(wav, { config, language, prompt, sessionFacto
       throw offlineError('Offline transcription was cancelled.', 'offline_cancelled');
     }
   }
-  return whisperSession.transcribe(wav, { language, prompt });
+  const session = whisperSession;
+  let text;
+  try {
+    text = await session.transcribe(wav, { language, prompt });
+  } catch (error) {
+    // cancelOfflineTranscriptions() stops the server while /inference is in
+    // flight, so the transport failure surfaces as whisper_session_lost. Report
+    // the cancellation instead, or the STT chain would retry the same audio on
+    // a cloud provider after the user already pressed Stop.
+    if (generation !== cancellationGeneration) {
+      throw offlineError('Offline transcription was cancelled.', 'offline_cancelled');
+    }
+    throw error;
+  }
+  if (generation !== cancellationGeneration) {
+    throw offlineError('Offline transcription was cancelled.', 'offline_cancelled');
+  }
+  return text;
 }
 
 module.exports = {

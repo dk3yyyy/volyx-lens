@@ -80,6 +80,29 @@ test('offline mode never uploads audio unless cloud fallback is explicitly enabl
   assert.deepEqual(enabledFallback.providers, ['openai']);
 });
 
+test('cloud fallback is not attempted after offline transcription is cancelled', async () => {
+  const item = await fixture();
+  try {
+    let uploads = 0;
+    const stt = createSTT({
+      apiKeys: { openai: 'configured' },
+      transcription: { offlineEnabled: true, offlineCloudFallback: true },
+    }, {
+      env: item.env,
+      offlineTranscribe: async () => {
+        const error = new Error('Offline transcription was cancelled.');
+        error.code = 'offline_cancelled';
+        throw error;
+      },
+      openAITranscribe: async () => { uploads += 1; return 'cloud'; },
+    });
+    assert.deepEqual(stt.providers, ['offline', 'openai']);
+    const result = await stt.transcribe(Buffer.alloc(4000, 1));
+    assert.equal(uploads, 0, 'cancelled audio is never uploaded');
+    assert.equal(result.error && result.error.code, 'offline_cancelled');
+  } finally { await fs.promises.rm(item.dir, { recursive: true, force: true }); }
+});
+
 test('offline server mode routes through one persistent session reused across jobs', async () => {
   cancelOfflineTranscriptions(); // clear any session state left by earlier tests
   const item = await fixture();
@@ -353,6 +376,38 @@ test('cancelling while the persistent server is starting rejects as offline_canc
     cancelOfflineTranscriptions();
     await assert.rejects(pending, (error) => error.code === 'offline_cancelled');
     assert.ok(stopped >= 1, 'the session is stopped after the cancel');
+  } finally { await fs.promises.rm(item.dir, { recursive: true, force: true }); }
+});
+
+test('cancelling while the persistent server is transcribing rejects as offline_cancelled', async () => {
+  cancelOfflineTranscriptions();
+  const item = await fixture();
+  let enteredTranscribe;
+  const transcribing = new Promise((resolve) => { enteredTranscribe = resolve; });
+  let releaseTranscribe;
+  const transcribeGate = new Promise((resolve) => { releaseTranscribe = resolve; });
+  let stopped = 0;
+  try {
+    const serverEnv = { ...item.env, VOLYX_LENS_WHISPER_SERVER: item.executable };
+    const fakeSession = {
+      running: true,
+      async start() {},
+      async stop() { stopped += 1; releaseTranscribe(); },
+      async transcribe() {
+        enteredTranscribe();
+        await transcribeGate;
+        // Stop kills the server, so an in-flight inference surfaces as a lost
+        // session. It must be reported as the cancellation that caused it.
+        const error = new Error('Whisper server connection lost');
+        error.code = 'whisper_session_lost';
+        throw error;
+      },
+    };
+    const pending = transcribeOffline(Buffer.from('RIFF-test'), { env: serverEnv, sessionFactory: () => fakeSession });
+    await transcribing;
+    cancelOfflineTranscriptions();
+    await assert.rejects(pending, (error) => error.code === 'offline_cancelled');
+    assert.ok(stopped >= 1, 'the session was stopped by the cancel');
   } finally { await fs.promises.rm(item.dir, { recursive: true, force: true }); }
 });
 

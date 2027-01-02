@@ -181,6 +181,148 @@ test('STT factory keeps cloud fallback after a failed local GGUF batch only when
   assert.deepEqual(result, { text: 'cloud fallback', provider: 'openai' });
 });
 
+test('cloud fallback is skipped when the local speech worker was stopped', async () => {
+  let uploads = 0;
+  const stt = createSTT({
+    apiKeys: { openai: 'sk-test' },
+    transcription: {
+      offlineEnabled: true,
+      offlineCloudFallback: true,
+      localModelId: 'qwen3-asr-0.6b',
+    },
+  }, {
+    env: {},
+    speechWorker: {
+      transcribe: async () => {
+        const error = new Error('Speech worker was stopped.');
+        error.code = 'speech_worker_stopped';
+        throw error;
+      },
+    },
+    openAITranscribe: async () => { uploads += 1; return 'cloud fallback'; },
+  });
+  assert.deepEqual(stt.providers, ['local-gguf', 'openai']);
+  const result = await stt.transcribe(Buffer.alloc(4000, 1));
+  assert.equal(uploads, 0, 'audio stopped mid-transcription must not be uploaded');
+  assert.equal(result.error && result.error.code, 'speech_worker_stopped');
+});
+
+test('a sidecar reset during an in-flight transcription stops the chain before cloud fallback', async () => {
+  resetSidecar();
+  let enteredQueue;
+  const queued = new Promise((resolve) => { enteredQueue = resolve; });
+  let rejectQueue;
+  let stops = 0;
+  const factory = () => {
+    const instance = {
+      running: false,
+      async start() { instance.running = true; },
+      async stop() {
+        stops += 1;
+        instance.running = false;
+        if (rejectQueue) rejectQueue(new Error('sidecar_stopped'));
+      },
+      setLanguage() {},
+      queueYou() {
+        enteredQueue();
+        return new Promise((_resolve, reject) => { rejectQueue = reject; });
+      },
+    };
+    return instance;
+  };
+  let uploads = 0;
+  try {
+    const stt = createSTT({
+      apiKeys: { openai: 'sk-test' },
+      transcription: { offlineEnabled: true, offlineCloudFallback: true, whisperModel: 'base.en', language: 'en' },
+    }, {
+      env: {},
+      sidecarFactory: factory,
+      openAITranscribe: async () => { uploads += 1; return 'cloud'; },
+    });
+    assert.deepEqual(stt.providers, ['local-whisper', 'openai']);
+    const pending = stt.transcribe(Buffer.alloc(4000, 1));
+    await queued;
+    resetSidecar();
+    const result = await pending;
+    assert.ok(stops >= 1, 'the reset stops the sidecar');
+    assert.equal(uploads, 0, 'a reset cancels the request instead of uploading it');
+    assert.equal(result.error && result.error.code, 'offline_cancelled');
+  } finally {
+    resetSidecar();
+  }
+});
+
+test('a sidecar reset during startup stops the chain before cloud fallback', async () => {
+  resetSidecar();
+  let releaseStart;
+  const startGate = new Promise((resolve) => { releaseStart = resolve; });
+  const factory = () => {
+    const instance = {
+      running: false,
+      start: () => startGate.then(() => { instance.running = true; }),
+      async stop() { instance.running = false; },
+      setLanguage() {},
+      async queueYou() { return { text: 'unused' }; },
+    };
+    return instance;
+  };
+  let uploads = 0;
+  try {
+    const stt = createSTT({
+      apiKeys: { openai: 'sk-test' },
+      transcription: {},
+    }, {
+      env: { VOLYX_LENS_WHISPER_SIDECAR: '1' },
+      sidecarFactory: factory,
+      openAITranscribe: async () => { uploads += 1; return 'cloud'; },
+    });
+    assert.deepEqual(stt.providers, ['sidecar', 'openai']);
+    const pending = stt.transcribe(Buffer.alloc(4000, 1));
+    await new Promise((resolve) => setImmediate(resolve));
+    resetSidecar();
+    releaseStart();
+    const result = await pending;
+    assert.equal(uploads, 0, 'a superseded startup must not upload captured audio');
+    assert.equal(result.error && result.error.code, 'offline_cancelled');
+  } finally {
+    resetSidecar();
+  }
+});
+
+test('a genuine sidecar failure still uses the opt-in cloud fallback', async () => {
+  resetSidecar();
+  // No reset happened, so sidecar_stopped is an ordinary local failure: with
+  // explicit cloud fallback the chain may continue.
+  const factory = () => ({
+    running: false,
+    async start() { this.running = true; },
+    async stop() { this.running = false; },
+    setLanguage() {},
+    async queueYou() {
+      const error = new Error('sidecar_stopped');
+      throw error;
+    },
+  });
+  let uploads = 0;
+  try {
+    const stt = createSTT({
+      apiKeys: { openai: 'sk-test' },
+      transcription: { offlineEnabled: true, offlineCloudFallback: true, whisperModel: 'base.en', language: 'en' },
+    }, {
+      env: {},
+      sidecarFactory: factory,
+      openAITranscribe: async () => { uploads += 1; return 'cloud fallback'; },
+    });
+    assert.deepEqual(stt.providers, ['local-whisper', 'openai']);
+    const result = await stt.transcribe(Buffer.alloc(4000, 1));
+    assert.equal(uploads, 1, 'a non-cancelled local failure may still fall back when opted in');
+    assert.deepEqual(result, { text: 'cloud fallback', provider: 'openai' });
+  } finally {
+    resetSidecar();
+  }
+});
+
 test('STT factory returns empty chain when no keys present', () => {
   const settings = {
     apiKeys: {},

@@ -12,7 +12,7 @@ if (identityMigration.migrated.length) console.log(`[identity] migrated ${identi
 const store = require('./src/store');
 const { normalizeAccentTheme } = require('./src/appearance-themes');
 const { captureScreenshot, MAX_LONG_EDGE_PX, REQUEST_JPEG_QUALITY } = require('./src/screen');
-const { createSTT, resetSidecar, resolveTranscriptionMode, clampLocalLanguage } = require('./src/stt');
+const { createSTT, resetSidecar, resolveTranscriptionMode, clampLocalLanguage, isSttCancellation } = require('./src/stt');
 const {
   getModel: getSpeechModel,
   listModels: listSpeechModelDefinitions,
@@ -1932,7 +1932,7 @@ async function flushChannel(channel, { drain = false } = {}) {
       }
       if (stale()) return;
       if (res.error) {
-        if (res.error.code === 'offline_cancelled') return;
+        if (isSttCancellation(res.error)) return;
         handleSttError(res.error);
         // Keep retryQueues populated — chunks are preserved for the next flush.
         return;
@@ -2442,7 +2442,14 @@ function startLocalSpeechLeaseRefresh(manager, intervalMs = LOCAL_SPEECH_LEASE_R
 
 async function stopTranscriptionPipeline({ immediate = false } = {}) {
   stopFlushLoop();
-  if (immediate) cancelOfflineTranscriptions();
+  if (immediate) {
+    cancelOfflineTranscriptions();
+    // A sidecar request in flight must observe a cancelled generation too.
+    // Without this, a Whisper failure/timeout after Stop would rethrow into the
+    // STT chain and could still upload the already-stopped audio to a cloud
+    // fallback provider.
+    resetSidecar();
+  }
   const previousMode = transcriptionMode;
   const manager = realtimeManager;
   realtimeManager = null;
