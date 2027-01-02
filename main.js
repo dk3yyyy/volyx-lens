@@ -3715,7 +3715,6 @@ async function runFeature(mode, userText, {
       }
       send('llm:done', { text: answer });
     }
-    featureCompleted = true;
   } catch (e) {
     if (isCurrent()) {
       // A streaming normaliser can be holding complete lines while an inline
