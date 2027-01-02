@@ -7,32 +7,66 @@ const FORBIDDEN_ENTITLEMENTS = Object.freeze([
   'com.apple.security.cs.disable-library-validation',
 ]);
 
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function stripXmlComments(value) {
-  return String(value).replace(/<!--[\s\S]*?-->/g, '');
-}
-
 // Electron needs JIT; it does not need unsigned executable memory or a disabled
 // library check. Those two widen the Hardened Runtime for anything loaded into
 // the signed bundle, so their absence is part of the release contract (VR-24).
 // A key mapped to <false/> does not enable JIT, so the value is checked too.
+function readEntitlementValues(entitlements = '') {
+  const source = String(entitlements);
+  const tokens = [];
+  let index = 0;
+  while (index < source.length) {
+    if (source.startsWith('<!--', index)) {
+      const end = source.indexOf('-->', index + 4);
+      if (end === -1) break;
+      index = end + 3;
+      continue;
+    }
+    if (source.startsWith('<key>', index)) {
+      const end = source.indexOf('</key>', index + '<key>'.length);
+      if (end === -1) break;
+      tokens.push(source.slice(index, end + '</key>'.length));
+      index = end + '</key>'.length;
+      continue;
+    }
+    if (source[index] === '<') {
+      const end = source.indexOf('>', index + 1);
+      if (end === -1) break;
+      tokens.push(source.slice(index, end + 1));
+      index = end + 1;
+      continue;
+    }
+    index += 1;
+  }
+
+  const values = new Map();
+  for (let position = 0; position < tokens.length; position += 1) {
+    const token = tokens[position];
+    if (!token.startsWith('<key>') || !token.endsWith('</key>')) continue;
+    const key = token.slice('<key>'.length, -'</key>'.length).trim();
+    if (!key) continue;
+    const value = tokens[position + 1] || '';
+    const closing = tokens[position + 2] || '';
+    const enabled = /^<true\s*\/>$/.test(value)
+      || (/^<true\s*>$/.test(value) && /^<\/true\s*>$/.test(closing));
+    const previous = values.get(key);
+    values.set(key, previous === undefined ? enabled : previous && enabled);
+  }
+  return values;
+}
+
 function entitlementErrors(entitlements = '') {
-  const content = stripXmlComments(entitlements);
+  const values = readEntitlementValues(entitlements);
   const errors = [];
   for (const key of REQUIRED_ENTITLEMENTS) {
-    const present = content.includes(`<key>${key}</key>`);
-    if (!present) {
+    if (!values.has(key)) {
       errors.push(`Missing entitlement: ${key}`);
       continue;
     }
-    const enabled = new RegExp(`<key>${escapeRegExp(key)}</key>\\s*<true\\s*/>`).test(content);
-    if (!enabled) errors.push(`Entitlement must be set to true: ${key}`);
+    if (values.get(key) !== true) errors.push(`Entitlement must be set to true: ${key}`);
   }
   for (const key of FORBIDDEN_ENTITLEMENTS) {
-    if (content.includes(`<key>${key}</key>`)) errors.push(`Entitlement must not be present: ${key}`);
+    if (values.has(key)) errors.push(`Entitlement must not be present: ${key}`);
   }
   return errors;
 }

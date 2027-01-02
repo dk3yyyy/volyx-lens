@@ -95,6 +95,22 @@ test('macOS release check ignores XML comments when reading entitlement values',
   assert.deepEqual(entitlementErrors(commentedForbidden), [], 'a commented-out forbidden key is not present');
 });
 
+test('macOS release check handles plist boolean variants and contradictory duplicate keys', () => {
+  const plist = (value) => `<plist><dict><key>com.apple.security.cs.allow-jit</key>${value}</dict></plist>`;
+  assert.deepEqual(entitlementErrors(plist('<true />')), []);
+  assert.deepEqual(entitlementErrors(plist('<true></true>')), []);
+  assert.match(entitlementErrors(plist('<false/>')).join('\n'), /must be set to true/);
+
+  const contradictory = '<plist><dict>'
+    + '<key>com.apple.security.cs.allow-jit</key><true/>'
+    + '<key>com.apple.security.cs.allow-jit</key><false/>'
+    + '</dict></plist>';
+  assert.match(entitlementErrors(contradictory).join('\n'), /must be set to true/, 'a later true value cannot hide an earlier false value');
+
+  const unclosedComment = '<plist><dict><!-- <key>com.apple.security.cs.allow-jit</key><true/></dict></plist>';
+  assert.match(entitlementErrors(unclosedComment).join('\n'), /Missing entitlement/, 'an unterminated comment cannot enable JIT');
+});
+
 test('secret scanner covers source extensions, config formats, and extensionless files', () => {
   const directory = temporaryDirectory('volyx-secret-scan-');
   try {
