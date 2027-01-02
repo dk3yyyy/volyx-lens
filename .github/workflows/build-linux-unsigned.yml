@@ -13,15 +13,17 @@ on:
         default: ''
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
   build:
     name: Build ${{ matrix.arch }} AppImage
     environment: linux-release
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -32,19 +34,27 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
           node-version: 22
           cache: npm
+      - name: Verify tag matches package version
+        if: ${{ inputs.tag != '' }}
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          test "$TAG" = "v$(node -p "require('./package.json').version")"
       - name: Install Tesseract and package license notices
         run: |
           sudo apt-get update
           sudo apt-get install -y tesseract-ocr
       - name: Cache Electron downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             ~/.cache/electron
@@ -63,11 +73,23 @@ jobs:
       - run: npm run security:secrets
       - run: npm audit --audit-level=low
 
+      - name: Pre-download the pinned whisper.cpp runtime
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WHISPER_PLATFORM: linux
+          WHISPER_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const { prepareWhisperRuntime } = require("./scripts/prepare-whisper-runtime");
+            prepareWhisperRuntime({ platform: process.env.WHISPER_PLATFORM, arch: process.env.WHISPER_ARCH })
+              .catch((error) => { console.error(error && error.message ? error.message : error); process.exit(1); });
+          '
       - name: Build the AppImage
         env:
           ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
           ELECTRON_BUILDER_BINARIES_MIRROR: https://npmmirror.com/mirrors/electron-builder-binaries/
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           npm pkg set "build.publish[0].channel=latest-${{ matrix.arch }}"
@@ -113,13 +135,13 @@ jobs:
           npm sbom --sbom-format cyclonedx > "dist/volyx-lens-linux-${{ matrix.arch }}.cdx.json"
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be
         with:
           subject-path: |
             dist/*.AppImage
             dist/volyx-lens-linux-${{ matrix.arch }}.cdx.json
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: volyx-lens-linux-${{ matrix.arch }}-unsigned
           path: |
@@ -129,17 +151,27 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+  attach-release:
+    name: Attach unsigned Linux artifacts to a release
+    needs: build
+    if: ${{ inputs.tag != '' }}
+    runs-on: ubuntu-latest
+    environment: linux-release
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          pattern: volyx-lens-linux-*
+          path: dist
+          merge-multiple: true
       - name: Attach the artifacts to a release
-        if: ${{ inputs.tag != '' }}
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           test -n "$TAG"
-          gh release view "$TAG" >/dev/null
-          gh release upload "$TAG" \
-            dist/*.AppImage \
-            dist/*.AppImage.sha256 \
-            dist/volyx-lens-linux-${{ matrix.arch }}.cdx.json \
-            --clobber
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber

@@ -14,9 +14,7 @@ on:
         default: ''
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
   build:
@@ -26,6 +24,10 @@ jobs:
     # to be produced on an arm64 runner, which shipped an arm64 OCR helper inside it.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -35,16 +37,23 @@ jobs:
           - arch: x64
             runner: macos-15-intel
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: ${{ github.ref }}
           persist-credentials: false
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
           node-version: 22
           cache: npm
+      - name: Verify tag matches package version
+        if: ${{ inputs.tag != '' }}
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          test "$TAG" = "v$(node -p "require('./package.json').version")"
       - name: Cache Electron downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             ~/.cache/electron
@@ -168,14 +177,14 @@ jobs:
           npm sbom --sbom-format cyclonedx > "dist/volyx-lens-mac-${ARCH}.cdx.json"
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be
         with:
           subject-path: |
             dist/volyx-lens-*-mac-${{ matrix.arch }}-unsigned.dmg
             dist/volyx-lens-*-mac-${{ matrix.arch }}-unsigned.zip
             dist/volyx-lens-mac-${{ matrix.arch }}.cdx.json
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: volyx-lens-macos-${{ matrix.arch }}-unsigned
           path: |
@@ -187,20 +196,28 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+  attach-release:
+    name: Attach unsigned macOS artifacts to a release
+    needs: build
+    if: ${{ inputs.tag != '' }}
+    runs-on: ubuntu-latest
+    environment: macos-release
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          pattern: volyx-lens-macos-*
+          path: dist
+          merge-multiple: true
       - name: Attach the artifacts to a release
-        if: ${{ inputs.tag != '' }}
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           test -n "$TAG"
-          gh release view "$TAG" >/dev/null
-          gh release upload "$TAG" \
-            dist/volyx-lens-*-mac-${{ matrix.arch }}-unsigned.dmg \
-            dist/volyx-lens-*-mac-${{ matrix.arch }}-unsigned.dmg.sha256 \
-            dist/volyx-lens-*-mac-${{ matrix.arch }}-unsigned.zip \
-            dist/volyx-lens-*-mac-${{ matrix.arch }}-unsigned.zip.sha256 \
-            dist/volyx-lens-mac-${{ matrix.arch }}.cdx.json \
-            --clobber
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber

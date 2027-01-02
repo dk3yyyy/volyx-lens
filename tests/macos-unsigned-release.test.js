@@ -25,7 +25,7 @@ test('it builds both published architectures with the published names', () => {
 test('every artifact carries a checksum, an SBOM and a provenance attestation', () => {
   assert.match(workflow, /shasum -a 256/);
   assert.match(workflow, /npm sbom --sbom-format cyclonedx/);
-  assert.match(workflow, /actions\/attest-build-provenance@v2/);
+  assert.match(workflow, /actions\/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be/);
   assert.match(workflow, /contents: write/);
   assert.match(workflow, /attestations: write/);
   assert.match(workflow, /id-token: write/);

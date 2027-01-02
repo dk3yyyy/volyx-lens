@@ -29,6 +29,6 @@ test('the installer carries a checksum and an SBOM', () => {
 test('an unsigned build publishes no updater metadata and is attested', () => {
   assert.match(workflow, /rm -f dist\/latest\.yml/);
   assert.match(workflow, /test ! -f dist\/latest\.yml/);
-  assert.match(workflow, /actions\/attest-build-provenance@v2/);
+  assert.match(workflow, /actions\/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be/);
   assert.match(workflow, /attestations: write/);
 });

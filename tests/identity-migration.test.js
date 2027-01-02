@@ -30,7 +30,7 @@ test('Volyx Lens identity is complete across package and release metadata', () =
   assert.match(workflow, /ai\.volyx\.lens/);
   assert.match(workflow, /volyx-lens-macos-\$\{\{ matrix\.arch \}\}/);
   assert.match(workflow, /macos-15-intel[\s\S]*arch: x64/);
-  assert.match(workflow, /actions\/attest@v4/);
+  assert.match(workflow, /actions\/attest@1e69f48acb82d1966a394da916b4c1698aa569d6/);
   assert.match(workflow, /Attest build provenance[\s\S]*subject-path:[^\n]+[\s\S]*Attest signed archive SBOM/);
   assert.match(workflow, /\(cd dist && shasum -a 256 "\$ZIP_NAME"/);
   assert.match(workflow, /VOLYX_LENS_RENDERER_READY/);
