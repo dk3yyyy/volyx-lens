@@ -302,6 +302,30 @@ test('pins override relevance and removing an overlap source safely removes the 
   assert.deepEqual(context.selectImages(1, { query: 'value50 line 50' }).images, [image('second-code')]);
 });
 
+test('evicting the first capture clears a stale overlap link on the new first capture', () => {
+  const context = createTaskContext({
+    maxCaptures: 2,
+    maxTotalBytes: 10000,
+    maxCaptureBytes: 1000,
+    detectOverlap: detectTextOverlap,
+    scoreRelevance: scoreTextRelevance,
+  });
+  const first = context.add(image('code-lines-1-60')).addedCapture;
+  const second = context.add(image('code-lines-40-100')).addedCapture;
+  context.setOcrResult(first.id, { status: 'ready', text: codePage(1, 60) });
+  context.setOcrResult(second.id, { status: 'ready', text: codePage(40, 100) });
+  assert.equal(context.list().captures[1].overlapPreviousId, first.id);
+
+  const added = context.add(image('third-page'));
+  assert.equal(added.evicted, 1);
+  const captures = context.list().captures;
+  assert.equal(captures[0].id, second.id);
+  assert.equal(captures[0].overlapPreviousId, null, 'the removed capture is no longer referenced');
+  assert.equal(captures[0].overlapPreviousSequence, null);
+  assert.equal(captures[0].overlapLines, 0);
+  assert.deepEqual(captures.map((capture) => capture.id), [second.id, added.addedCapture.id]);
+});
+
 test('relevance safely falls back to all in-budget screens while any OCR result is unavailable', () => {
   const context = createTaskContext({
     maxTotalBytes: 10000,
